@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en" data-jj-state="idle">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0b1320" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="JJ-PA" />
+<meta name="format-detection" content="telephone=no" />
+<link rel="manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<script>
+/* JJ-PA v2.2 automatic device detection: phone vs desktop, no manual toggle. */
+(function () {
+  function detect() {
+    var narrow = window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
+    var touch = (navigator.maxTouchPoints || 0) > 0 || (window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    var ua = navigator.userAgent || "";
+    var phoneUA = /iPhone|iPod|Android.+Mobile|Windows Phone|Mobile/i.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1 && Math.min(screen.width, screen.height) <= 500);
+    var phone = narrow || (phoneUA && touch && Math.min(window.innerWidth, window.innerHeight) <= 768);
+    var kind = phone ? "phone" : "desktop";
+    var b = document.body, h = document.documentElement;
+    if (!b) return;
+    b.classList.toggle("mobile-mode", phone);
+    b.classList.toggle("desktop-mode", !phone);
+    b.dataset.device = kind;
+    h.dataset.device = kind;
+    h.classList.toggle("mobile-mode", phone);
+  }
+  window.__JJDetectDevice = detect;
+  if (document.body) detect(); else document.addEventListener("DOMContentLoaded", detect);
+  window.addEventListener("resize", detect);
+  window.addEventListener("orientationchange", detect);
+})();
+</script>
+<title>JJ-PA v2.2</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%230b1320'/><circle cx='32' cy='32' r='20' fill='none' stroke='%2316a34a' stroke-width='4'/><text x='32' y='40' font-family='Helvetica' font-size='20' fill='white' text-anchor='middle'>JJ</text></svg>" />
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body data-jj-state="idle">
+<div id="overlay" class="overlay" hidden></div>
+
+<aside id="sidebar" class="sidebar" aria-label="Sidebar">
+  <div class="side-head">
+    <div class="brand">
+      <span class="jj-orb mini" aria-hidden="true"></span>
+      <span class="brand-name">JJ-PA</span>
+      <span class="ver">v2.2</span>
+    </div>
+    <button id="closeSidebar" class="icon-btn" title="Close sidebar" aria-label="Close sidebar">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+
+  <div class="side-section-label">Systems</div>
+  <ul class="systems">
+    <li data-system="jj">
+      <span class="sys-icon"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 13h.01M15 13h.01M9.5 16h5"/></svg></span>
+      <span class="sys-text"><span class="sys-name">JJ</span><span class="sys-role">Main assistant</span></span>
+      <span class="dot" id="dot-jj" title="Idle"></span>
+    </li>
+    <li data-system="finder">
+      <span class="sys-icon"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.3-4.3"/></svg></span>
+      <span class="sys-text"><span class="sys-name">Finder</span><span class="sys-role">Conversation search</span></span>
+      <span class="dot" id="dot-finder" title="Idle"></span>
+    </li>
+    <li data-system="fixie">
+      <span class="sys-icon"><svg viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 13h8M8 16h5"/></svg></span>
+      <span class="sys-text"><span class="sys-name">Fixie</span><span class="sys-role">Memory organiser</span></span>
+      <span class="dot" id="dot-fixie" title="Idle"></span>
+    </li>
+  </ul>
+  <div class="legend"><span><i class="dot working"></i>Working</span><span><i class="dot"></i>Idle</span></div>
+
+  <button id="newChatBtn" class="new-chat">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> New chat
+  </button>
+
+  <div class="side-section-label">Recent conversations</div>
+  <ul id="recentList" class="recent"><li class="muted small">No conversations yet.</li></ul>
+
+  <div class="side-foot">
+    <button id="audioBtn" class="side-link">
+      <svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>
+      Audio storage
+    </button>
+    <div id="memoryStatus" class="memory-status">
+      <div id="memoryLabel" class="local-note">Checking memory…</div>
+      <button id="connectDriveBtn" class="btn small primary drive-btn" hidden>Connect Google Drive</button>
+      <button id="disconnectDriveBtn" class="btn small drive-btn" hidden>Sign out</button>
+    </div>
+  </div>
+</aside>
+
+<main class="main">
+  <header class="topbar">
+    <button id="menuBtn" class="icon-btn" title="Open sidebar" aria-label="Open sidebar">
+      <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <div class="top-title">
+      <span class="jj-orb mini" aria-hidden="true"></span>
+      <span id="chatTitle">New chat</span>
+    </div>
+    <div class="top-right">
+      <span id="voiceBadge" class="voice-badge standby" title="Voice session status"><i></i><span id="voiceBadgeText">Voice off</span></span>
+      <button id="speakToggle" class="icon-btn" title="JJ speaks during voice calls" aria-label="Toggle spoken replies">
+        <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="spk-wave" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>
+      </button>
+      <select id="voicePicker" class="voice-picker" title="JJ's voice" aria-label="JJ's voice">
+        <option value="jarvis">J.A.R.V.I.S.</option>
+        <option value="kepler">Kepler</option>
+      </select>
+    </div>
+  </header>
+
+  <div id="jjFloat" class="jj-float" hidden>
+    <span class="jj-orb float" aria-hidden="true"></span>
+    <span id="jjFloatText">JJ</span>
+  </div>
+
+  <div id="bannerStack" class="banner-stack">
+    <div id="setupBanner" class="banner warn" hidden></div>
+    <div id="aiBanner" class="banner warn" hidden></div>
+    <div id="authBanner" class="banner" hidden></div>
+    <div id="micBanner" class="banner warn" hidden></div>
+    <div id="weeklyBanner" class="banner" hidden>
+      <span id="weeklyText">Would you like me to delete the original audio recordings from this week to free up storage?</span>
+      <div class="banner-actions">
+        <button class="btn primary" data-weekly="yes">Yes, delete them</button>
+        <button class="btn" data-weekly="no">No, keep them</button>
+      </div>
+    </div>
+  </div>
+
+  <section id="chat" class="chat" aria-live="polite">
+    <div id="welcome" class="welcome">
+      <div class="orb-wrap">
+        <button type="button" class="orb-hit" id="heroOrbBtn" title="Click to hear JJ" aria-label="Hear JJ greet you">
+          <span class="jj-orb hero" aria-hidden="true"></span>
+        </button>
+      </div>
+      <h1>Good day.</h1>
+      <p>How may I assist you? Type below, or say <b>“Hey JJ”</b>.</p>
+    </div>
+    <div id="messages" class="messages"></div>
+  </section>
+
+  <div id="savePrompt" class="save-prompt" hidden>
+    <div class="save-text"><span class="save-icon">↳</span><span id="saveQuestion"></span></div>
+    <div id="saveOptions" class="save-options"></div>
+    <div class="save-actions">
+      <button id="saveYes" class="btn primary">Yes, save it there</button>
+      <button id="saveNo" class="btn">No, keep as new chat</button>
+    </div>
+  </div>
+
+  <footer class="composer-wrap">
+    <div id="callOrbDock" class="call-orb-dock" hidden>
+      <div class="call-orb-stage">
+        <div class="orb-ripples" aria-hidden="true"><i></i><i></i><i></i></div>
+        <span class="jj-orb dock" aria-hidden="true"></span>
+      </div>
+      <div class="call-orb-meta">
+        <div id="callOrbStatus">Listening</div>
+        <div id="callInterim" class="call-interim" aria-live="polite"></div>
+      </div>
+    </div>
+    <div id="callBar" class="call-bar" hidden>
+      <span class="rec-dot" id="recDot"></span>
+      <span id="callStatus">Voice session active</span>
+      <span class="call-actions">
+        <button id="pauseBtn" class="btn small">Pause listening</button>
+        <button id="endCallBtn" class="btn small danger">End Call</button>
+      </span>
+    </div>
+    <form id="composer" class="composer" autocomplete="off">
+      <button type="button" id="micBtn" class="mic-btn" title="Mute microphone" aria-label="Mute microphone">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
+      </button>
+      <button type="button" id="voiceCallBtn" class="btn small voice-call-btn" title="Start a voice call" aria-label="Voice Call">Voice Call</button>
+      <textarea id="input" rows="1" placeholder="Message JJ…" aria-label="Message JJ"></textarea>
+      <button type="button" id="cameraBtn" class="cam-btn" title="Show JJ through your camera (or say “Hey JJ, look at this”)" aria-label="Camera Vision"><svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+      <button type="submit" id="sendBtn" class="send-btn" title="Send" aria-label="Send">
+        <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+      </button>
+    </form>
+    <div class="composer-hint" id="hint">JJ-PA v2.2 · free · say “Hey JJ” · “Hey JJ, look at this” for camera vision · Finder searches past chats · Fixie organises memory
+      <label class="tiny-toggle" title="J.A.R.V.I.S. Acoustic Polish: subtle studio EQ and sheen on JJ's voice"><input type="checkbox" id="jarvisPolishToggle" checked /> J.A.R.V.I.S. Acoustic Polish</label></div>
+  </footer>
+</main>
+
+<div id="audioModal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>Audio storage</h2>
+      <button class="icon-btn" id="closeAudio" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <p class="muted small">Original recordings of JJ voice sessions are kept in JJ Memory. Deleting an original keeps its transcript and the conversation summary.</p>
+    <div class="modal-tools">
+      <span id="audioSummary" class="muted small"></span>
+      <button id="weeklyCheckBtn" class="btn small">Review this week's recordings</button>
+    </div>
+    <div id="audioList" class="audio-list"></div>
+    <p id="transcriptNote" class="muted small"></p>
+  </div>
+</div>
+
+<div id="cameraModal" class="modal" hidden>
+  <div class="modal-card camera-card">
+    <div class="modal-head">
+      <h2>Camera Vision</h2>
+      <button class="icon-btn" id="closeCamera" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <p class="muted small">Show JJ something with your iPhone camera or MacBook FaceTime camera, then press “Look at this”.</p>
+    <div class="camera-stage">
+      <video id="cameraVideo" autoplay playsinline muted></video>
+      <canvas id="cameraCanvas" hidden></canvas>
+    </div>
+    <div class="camera-controls">
+      <input type="text" id="cameraPrompt" class="camera-prompt" placeholder="Ask about what JJ sees (e.g. What is this?)…" />
+      <button type="button" id="cameraSnapBtn" class="btn primary">Look at this</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/orb.js"></script>
+<script src="/voices.js"></script>
+<script src="/jjvoice.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+{
+  "name": "jj-pa",
+  "version": "2.2.0",
+  "description": "JJ-PA — personal AI assistant with Google Drive memory, for Render",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "dependencies": {
+    "connect-pg-simple": "^10.0.0",
+    "express": "^4.21.2",
+    "express-session": "^1.18.1",
+    "googleapis": "^144.0.0",
+    "msedge-tts": "^2.1.1",
+    "multer": "^2.0.2",
+    "pg": "^8.13.1"
+  }
+}
