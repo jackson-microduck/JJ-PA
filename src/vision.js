@@ -1,6 +1,7 @@
 /** JJ-PA v2.2 camera vision using free backends only (Gemini free key, or a remote Ollama vision model). */
 
 import { env, geminiModel, ollamaUrl } from "./config.js";
+import { OVH_BASE } from "./ai/free.js";
 
 export const VISION_SYSTEM =
   "You are JJ, a helpful personal assistant looking through the user's camera. " +
@@ -8,8 +9,9 @@ export const VISION_SYSTEM =
   "Do not address the user as 'sir'.";
 
 export const NO_VISION_REPLY =
-  "I got the camera snapshot, but camera vision isn't set up on this website yet. " +
-  "Add a free GEMINI_API_KEY in the Render Environment Variables and I'll be able to see what you show me.";
+  "I got the camera snapshot, but I couldn't analyse it right now. Please try again in a moment.";
+
+export const OVH_VISION_MODELS = ["qwen3-vl-30b-a3b", "Qwen2.5-VL-72B-Instruct"];
 
 export function splitDataUrl(image) {
   const raw = String(image || "").trim();
@@ -24,6 +26,8 @@ export function createVision(options = {}) {
   function backend() {
     if (env("GEMINI_API_KEY")) return "gemini";
     if (ollamaUrl()) return "ollama";
+    // Free, no-key vision via OVHcloud AI Endpoints anonymous tier.
+    if (env("JJ_DISABLE_FREE_AI") !== "1") return "ovh";
     return null;
   }
 
@@ -32,7 +36,7 @@ export function createVision(options = {}) {
     return {
       available: Boolean(b),
       backend: b,
-      note: b ? `Camera vision ready via ${b === "gemini" ? "Google Gemini (free tier)" : "remote Ollama"}.` : NO_VISION_REPLY,
+      note: b ? "Camera vision ready via " + (b === "gemini" ? "Google Gemini (free tier)" : b === "ovh" ? "free cloud vision (no API key)" : "remote Ollama") + "." : NO_VISION_REPLY,
     };
   }
 
@@ -86,13 +90,52 @@ export function createVision(options = {}) {
     return { text: String(j?.message?.content || "").trim(), model };
   }
 
+  async function ovhVision(prompt, mime, data, voice) {
+    let lastErr = null;
+    for (const model of OVH_VISION_MODELS) {
+      try {
+        const r = await fetchImpl(OVH_BASE + "/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: "system", content: VISION_SYSTEM + (voice ? " Reply in one or two short sentences." : "") },
+              { role: "user", content: [
+                { type: "text", text: prompt },
+                { type: "image_url", image_url: { url: "data:" + mime + ";base64," + data } },
+              ] },
+            ],
+            max_tokens: voice ? 160 : 300,
+            temperature: 0.3,
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!r.ok) { lastErr = new Error("Vision HTTP " + r.status); continue; }
+        const j = await r.json();
+        const text = String(j?.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+        if (text) return { text, model };
+        lastErr = new Error("Vision returned no text");
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error("Vision failed");
+  }
+
   async function describe(prompt, image, { voice = false } = {}) {
     const { mime, data } = splitDataUrl(image);
     if (!data) return { ok: false, vision_available: false, model: null, reply: "I didn't receive an image from the camera. Try again?" };
     const b = backend();
     if (!b) return { ok: false, vision_available: false, model: null, reply: NO_VISION_REPLY };
     try {
-      const res = b === "gemini" ? await geminiVision(prompt, mime, data, voice) : await ollamaVision(prompt, data, voice);
+      let res;
+      if (b === "gemini") res = await geminiVision(prompt, mime, data, voice);
+      else if (b === "ollama") res = await ollamaVision(prompt, data, voice);
+      else res = await ovhVision(prompt, mime, data, voice);
+      if (b !== "ovh" && (res.unavailable || !res.text) && env("JJ_DISABLE_FREE_AI") !== "1") {
+        try { res = await ovhVision(prompt, mime, data, voice); } catch { /* keep original */ }
+      }
       if (res.unavailable || !res.text) {
         return {
           ok: false,

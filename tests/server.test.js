@@ -61,8 +61,9 @@ describe("express routes", () => {
     dogId = created.conversation.id;
     const ev = await chat("I'm thinking about getting a Cockapoo", dogId);
     const done = ev.find((e) => e.type === "done");
-    assert.equal(done.offline, true);
-    assert.match(done.reply, /AI unavailable/);
+    assert.equal(done.offline, false);
+    assert.ok(done.reply.trim().length > 0);
+    assert.doesNotMatch(done.reply, /AI unavailable/);
     assert.doesNotMatch(done.reply, /\bsir\b/i);
     const idx = await waitFor(async () => {
       const r = await (await fetch(`${ctx.base}/api/conversations/${dogId}`)).json();

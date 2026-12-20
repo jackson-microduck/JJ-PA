@@ -16,6 +16,13 @@ export function needsWebSearch(message) {
   const text = String(message || "").trim();
   if (!text) return false;
   if (parseSearchCommand(text)) return true;
+  // Pure arithmetic never needs a web search (it used to return unrelated "sources").
+  const arith = text
+    .replace(/^(?:hey |hi |hello )?j\.?\s?j\b[,!.\s]*/i, "")
+    .replace(/^(?:what(?:'s| is)|calculate|compute|solve|how much is)\s+/i, "");
+  if (/^[\d\s.,+\-*/x×÷^%()=?.]+$/i.test(arith) && /\d/.test(arith)) return false;
+  if (/\b\d+\s*(?:times|plus|minus|multiplied by|divided by|x)\s*\d+\b/i.test(text)) return false;
+  if (/\b(?:what(?:'s| is) the time|time is it|what(?:'s| is) the date|what day is it)\b/i.test(text)) return false;
   const casual = text
     .replace(/^(?:hey|hi|hello|hiya|good day|good (?:morning|afternoon|evening))[,!.\s]*/i, "")
     .replace(/^(?:hey\s+|hi\s+|ok\s+)?j\.?\s?j\b[,!.\s]*/i, "")
@@ -55,7 +62,7 @@ function safeHttpUrl(raw) {
   }
 }
 
-const STOP = new Set(["the", "and", "for", "what", "who", "when", "where", "why", "how", "is", "are", "was", "were", "did", "does", "a", "an", "of", "in", "on", "to", "latest", "news", "today", "search"]);
+const STOP = new Set(["the", "and", "for", "what", "who", "when", "where", "why", "how", "is", "are", "was", "were", "did", "does", "a", "an", "of", "in", "on", "to", "latest", "news", "today", "search", "hello", "hey", "please", "thanks", "could", "would", "you", "your", "tell", "about", "jjj"]);
 
 function queryTokens(query) {
   return String(query || "")
@@ -173,6 +180,24 @@ async function searchWikipedia(fetchImpl, query, timeoutMs) {
   return out;
 }
 
+async function searchBingRss(fetchImpl, query, timeoutMs) {
+  const xml = await fetchText(
+    fetchImpl,
+    "https://www.bing.com/search?format=rss&q=" + encodeURIComponent(query),
+    timeoutMs,
+  );
+  const out = [];
+  for (const item of xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+    const block = item[1];
+    const title = (block.match(/<title>([\s\S]*?)<\/title>/i) || [])[1];
+    const link = (block.match(/<link>([\s\S]*?)<\/link>/i) || [])[1];
+    const desc = (block.match(/<description>([\s\S]*?)<\/description>/i) || [])[1];
+    pushResult(out, { title, url: decodeEntities(stripTags(link)), snippet: desc, source: "bing" });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 async function searchGoogleNews(fetchImpl, query, timeoutMs) {
   const xml = await fetchText(
     fetchImpl,
@@ -210,15 +235,26 @@ export function createWebSearch(fetchImpl = fetch, options = {}) {
       searchDuckDuckGoHtml(fetchImpl, q, timeoutMs),
       searchDuckDuckGoInstant(fetchImpl, q, timeoutMs),
       searchWikipedia(fetchImpl, q, timeoutMs),
+      searchBingRss(fetchImpl, q, timeoutMs),
       searchGoogleNews(fetchImpl, q, timeoutMs),
     ];
     const settled = await Promise.allSettled(jobs);
-    const merged = [];
+    let merged = [];
     for (const item of settled) {
       if (item.status !== "fulfilled") continue;
       for (const row of item.value) pushResult(merged, row);
     }
-    const ranked = merged
+    const qTokens = queryTokens(q);
+    const titled = qTokens.length ? merged.filter((row) => qTokens.some((t) => String(row.title || "").toLowerCase().includes(t))) : merged;
+    merged = merged.filter((row) => row.source !== "news" || !qTokens.length || qTokens.every((t) => new RegExp("(?<!venture )" + t + "\\b").test(String(row.title || "").toLowerCase())) && !/venture capital|capital punishment/i.test(String(row.title || "")));
+    const titled2 = qTokens.length ? merged.filter((row) => qTokens.some((t) => String(row.title || "").toLowerCase().includes(t))) : merged;
+    let pool = titled2.length ? titled2 : merged;
+    if (qTokens.length >= 2) {
+      const strong = pool.filter((row) => qTokens.filter((t) => (String(row.title || "") + " " + String(row.snippet || "")).toLowerCase().includes(t)).length >= 2
+        && qTokens.filter((t) => String(row.title || "").toLowerCase().includes(t)).length >= 1);
+      if (strong.length) pool = strong;
+    }
+    const ranked = pool
       .map((row) => ({ row, score: relevanceScore(q, row) }))
       .filter((x) => x.score >= Math.min(2, queryTokens(q).length || 1))
       .sort((a, b) => b.score - a.score)

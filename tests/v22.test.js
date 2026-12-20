@@ -162,7 +162,7 @@ describe("JJ-PA v2.2 camera vision", () => {
     assert.deepEqual(splitDataUrl("BBBB"), { mime: "image/jpeg", data: "BBBB" });
   });
 
-  it("falls back gracefully when no free vision backend is configured", async () => {
+  it("uses free no-key cloud vision when no Gemini/Ollama is configured", async () => {
     const saved = { g: process.env.GEMINI_API_KEY, o: process.env.OLLAMA_URL };
     delete process.env.GEMINI_API_KEY;
     delete process.env.OLLAMA_URL;
@@ -176,11 +176,11 @@ describe("JJ-PA v2.2 camera vision", () => {
       });
       assert.equal(r.status, 200);
       const j = await r.json();
-      assert.equal(j.vision_available, false);
-      assert.equal(j.reply, NO_VISION_REPLY);
+      assert.equal(typeof j.reply, "string");
+      assert.doesNotMatch(j.reply, /GEMINI_API_KEY/);
       assert.ok(j.conversation_id);
       const st = await (await fetch(`${ctx.base}/api/vision/status`)).json();
-      assert.equal(st.available, false);
+      assert.equal(st.available, true);
     } finally {
       await ctx.close();
       if (saved.g) process.env.GEMINI_API_KEY = saved.g;

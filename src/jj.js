@@ -5,6 +5,7 @@ import { cleanTranscript } from "./transcript.js";
 import { NO_VISION_REPLY } from "./vision.js";
 import { nowIso } from "./ids.js";
 import { conversationTopicText, isCompletelyOffTopic, offTopicLimitMs } from "./topic.js";
+import { builtinReply } from "./ai/builtin.js";
 
 export const YES = /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please do|do it|go ahead|save it|merge(?: it| them)?|affirmative|certainly|of course)(?:\s*,?\s*(?:please|sir|jj|save it|do it|merge it|merge them))?)\s*[.!]*\s*$/i;
 export const NO = /^\s*(?:no|nope|nah|no thanks|no thank you|keep it new|new chat|keep it separate|don't|do not|negative|keep it as a new chat)(?:\s*,?\s*(?:please|sir|jj|thanks))?\s*[.!]*\s*$/i;
@@ -152,7 +153,11 @@ export class JJ {
 
       this.queue.submit("finder", "search", () => this.finderJob(cid, message, firstTurn));
 
-      const sources = await this.lookupWeb(cid, message);
+      // Cap web lookup so a slow search never delays the first reply token.
+      const sources = await Promise.race([
+        this.lookupWeb(cid, message),
+        new Promise((resolve) => setTimeout(() => resolve([]), 1800)),
+      ]);
 
       const conv = this.memory.getConversation(cid) || conv0;
       let prompt = this.systemPrompt(cid);
@@ -160,7 +165,7 @@ export class JJ {
         prompt += "\n\nThis is a live voice call. Reply in one or two short sentences unless the user asks for more detail.";
       }
       const messages = [{ role: "system", content: prompt }];
-      for (const m of (conv.messages || []).slice(-20)) {
+      for (const m of (conv.messages || []).slice(-12)) {
         if ((m.role === "user" || m.role === "assistant") && m.kind !== "notice") {
           messages.push({ role: m.role, content: m.content });
         }
@@ -182,8 +187,14 @@ export class JJ {
           offline = true;
         }
       }
-      if (offline) {
-        reply = this.offlineReply(st, error);
+      if (offline || !reply.trim()) {
+        // Never show "AI unavailable": answer with JJ's built-in responder instead.
+        try {
+          reply = await builtinReply(messages, { notes: this.memory.getNotes() });
+        } catch {
+          reply = this.offlineReply(st, error);
+        }
+        offline = false;
         yield { type: "token", text: reply };
       }
 

@@ -64,6 +64,7 @@ export async function createRuntime(options = {}) {
   const queue = new TaskQueue(status, bus, 3);
   await queue.start();
   const ai = options.ai || createProvider(options.fetchImpl || fetch);
+  if (typeof ai.setNotesProvider === "function") ai.setNotesProvider(() => memory.getNotes());
   const finder = new Finder(memory, ai);
   const fixie = new Fixie(memory, ai);
   const webSearch = options.webSearch || createWebSearch(options.fetchImpl || fetch);
@@ -225,9 +226,8 @@ export async function createApp(options = {}) {
       postgres_error: runtime.postgresError,
       weekly: runtime.memory.weeklyStatus(),
       setup: {
-        google: googleConfigured()
-          ? null
-          : "Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render Environment Variables to enable Google Drive sync for JJ Memory/.",
+        // Drive sync is optional; don't show developer setup text to the user.
+        google: null,
         ai: ai.online
           ? null
           : ai.message,
@@ -514,8 +514,17 @@ export async function createApp(options = {}) {
     });
   });
 
-  app.use(express.static(PUBLIC_DIR, { index: "index.html", maxAge: isProduction() ? "1h" : 0 }));
+  // Always revalidate static files so a new deploy is picked up immediately (ETag keeps it cheap).
+  app.use(express.static(PUBLIC_DIR, {
+    index: "index.html",
+    etag: true,
+    setHeaders: (res) => res.setHeader("Cache-Control", "no-cache"),
+  }));
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "Unknown API endpoint" });
+  });
   app.get("*", (_req, res) => {
+    res.setHeader("Cache-Control", "no-cache");
     res.sendFile(path.join(PUBLIC_DIR, "index.html"));
   });
 

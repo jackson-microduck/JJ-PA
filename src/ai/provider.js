@@ -1,9 +1,10 @@
 /**
- * Auto-select a free AI backend from environment variables.
- * Priority: Gemini → Groq → remote Ollama. Never pretends a dummy bot is intelligent.
+ * Auto-select an AI backend. Optional keys: Gemini → Groq → remote Ollama.
+ * Always ends with the free no-key cloud chain, so no API key is ever required.
  */
 
 import { env, geminiModel, groqModel, ollamaModel, ollamaUrl } from "../config.js";
+import { ChainProvider, FreeAIProvider } from "./free.js";
 
 const SETUP_MESSAGE =
   "No AI backend is configured yet. Add a free GEMINI_API_KEY or GROQ_API_KEY in the Render Environment Variables (or set OLLAMA_URL to a remote Ollama), then restart the service. Your conversations are still saved, and Finder and Fixie will keep organising them.";
@@ -410,11 +411,16 @@ export class OllamaProvider {
 }
 
 export function createProvider(fetchImpl = fetch) {
-  const name = selectedProviderName();
-  if (name === "gemini") return new GeminiProvider(env("GEMINI_API_KEY"), geminiModel(), fetchImpl);
-  if (name === "groq") return new GroqProvider(env("GROQ_API_KEY"), groqModel(), fetchImpl);
-  if (name === "ollama") return new OllamaProvider(ollamaUrl(), ollamaModel(), fetchImpl);
-  return new OfflineProvider();
+  // v2.3: JJ always has the free, no-API-key cloud chain (OVH anonymous models -> Pollinations -> built-in responder).
+  // Optional GEMINI/GROQ/OLLAMA settings are tried first when present, then fall back to the free chain.
+  const chain = [];
+  if (env("GEMINI_API_KEY")) chain.push(new GeminiProvider(env("GEMINI_API_KEY"), geminiModel(), fetchImpl));
+  if (env("GROQ_API_KEY")) chain.push(new GroqProvider(env("GROQ_API_KEY"), groqModel(), fetchImpl));
+  if (env("OLLAMA_URL")) chain.push(new OllamaProvider(ollamaUrl(), ollamaModel(), fetchImpl));
+  if (env("JJ_DISABLE_FREE_AI") !== "1") chain.push(new FreeAIProvider({ fetchImpl }));
+  if (!chain.length) return new OfflineProvider();
+  if (chain.length === 1) return chain[0];
+  return new ChainProvider(chain);
 }
 
 export { SETUP_MESSAGE };
