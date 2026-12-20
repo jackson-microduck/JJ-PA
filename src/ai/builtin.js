@@ -127,10 +127,32 @@ function smallTalk(message) {
   const t = String(message || "").toLowerCase().replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ").trim()
     .replace(/^(?:hey |hi |hello )?jj /, "").trim();
   if (/^(?:hi|hello|hey|hiya|yo|good morning|good afternoon|good evening|good day|howdy)(?: there)?$/.test(t)) return "Hello! How can I help you today?";
-  if (/^(?:how are you(?: doing)?|how's it going|what's up)$/.test(t)) return "I'm doing well, thanks for asking! What can I help you with?";
+  if (/^(?:how are you(?: doing)?|how are you today|how's it going|what's up|how do you do)$/.test(t)) return "I'm doing well, thanks for asking! What can I help you with?";
   if (/^(?:thanks|thank you|thx|cheers)(?: jj)?$/.test(t)) return "You're welcome!";
   if (/^(?:who are you|what(?:'s| is) your name)$/.test(t)) return "I'm JJ, your personal assistant. I can answer questions, do quick maths, search the web, and remember things for you.";
-  if (/^(?:what can you do|help)$/.test(t)) return "I can answer questions, solve maths, look things up on the web, remember notes (say \"remember that…\"), and chat by voice or camera.";
+  if (/\bwhat can you (?:do|help(?: me)?(?: with)?)\b|^(?:help|help me)$/.test(t)) return "I can answer questions, solve maths, look things up on the web, remember notes (say \"remember that…\"), and chat by voice or camera.";
+  return null;
+}
+
+const JOKES = [
+  "Why don't scientists trust atoms? Because they make up everything!",
+  "Why did the scarecrow win an award? Because he was outstanding in his field!",
+  "What do you call a fake noodle? An impasta!",
+  "Why did the bicycle fall over? Because it was two-tired!",
+];
+const SPACE_FACTS = [
+  "A day on Venus is longer than a year on Venus: it takes about 243 Earth days to rotate once but only about 225 to orbit the Sun.",
+  "Neutron stars are so dense that a teaspoon of their material would weigh billions of tons on Earth.",
+  "The footprints left by Apollo astronauts on the Moon could last for millions of years because there is no wind there.",
+];
+let jokeIdx = 0;
+function funReply(message) {
+  const t = String(message || "").toLowerCase();
+  if (/\b(?:joke|funny|make me laugh)\b/.test(t)) return JOKES[jokeIdx++ % JOKES.length];
+  if (/fun fact/.test(t) && /\b(?:space|moon|planets?|stars?|universe|astronauts?)\b/.test(t)) return SPACE_FACTS[jokeIdx++ % SPACE_FACTS.length];
+  if (/^(?:hey |hi |hello )?jj[\s,.!]*$/.test(t.trim())) return "Hi! I'm here. What can I help you with?";
+  if (/\b(?:thank you|thanks)\b/.test(t) && t.split(/\s+/).length <= 4) return "You're welcome!";
+  if (/\b(?:bye|goodbye|see you)\b/.test(t) && t.split(/\s+/).length <= 5) return "Goodbye! Talk to you soon.";
   return null;
 }
 
@@ -146,6 +168,8 @@ async function fetchJson(fetchImpl, url, timeoutMs) {
   if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }
+
+const STOP = new Set(["the", "and", "for", "about", "fun", "fact", "facts", "tell", "what", "who", "why", "how", "does", "with", "you", "your"]);
 
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
@@ -192,7 +216,10 @@ async function lookupFact(message, fetchImpl) {
     const q = capital ? "capital of " + capital[1] : subj;
     const j = await fetchJson(fetchImpl, "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=" + encodeURIComponent(q) + "&utf8=1&format=json&srlimit=1", 4000);
     const hit = j?.query?.search?.[0];
-    if (hit) {
+    const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 2 && !STOP.has(w));
+    const titleWords = String(hit?.title || "").toLowerCase();
+    const relevant = hit && words.length && words.some((w) => titleWords.includes(w));
+    if (relevant) {
       const ex = await summary(fetchImpl, hit.title).catch(() => null);
       if (ex) return firstSentences(ex);
     }
@@ -215,7 +242,7 @@ function fromWebContext(messages) {
 export async function builtinReply(messages, { notes = [], fetchImpl = fetch } = {}) {
   const last = [...(messages || [])].reverse().find((m) => m.role === "user");
   const message = String(last?.content || "").trim();
-  const quick = tryMath(message) || conversions(message) || dateTime(message) || smallTalk(message) || memoryRecall(message, notes);
+  const quick = tryMath(message) || conversions(message) || dateTime(message) || smallTalk(message) || funReply(message) || memoryRecall(message, notes);
   if (quick) return quick;
   const fact = await lookupFact(message, fetchImpl);
   if (fact) return fact;

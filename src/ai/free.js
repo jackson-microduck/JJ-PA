@@ -10,18 +10,28 @@ import { builtinReply } from "./builtin.js";
 export const OVH_BASE = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1";
 const OVH_CHAT = OVH_BASE + "/chat/completions";
 
+const KILO_CHAT = "https://api.kilo.ai/api/openrouter/chat/completions";
+const NO_REASONING = { reasoning: { enabled: false } };
+
+// Independent hosts are interleaved so that when one host rate-limits (HTTP 429)
+// JJ's server IP, the very next attempt goes to a completely different host.
 export const FREE_BACKENDS = [
-  { id: "ovh-gptoss", label: "GPT-OSS 120B", url: OVH_CHAT, model: "gpt-oss-120b" },
-  { id: "ovh-deepseek", label: "DeepSeek V4.1 Flash", url: OVH_CHAT, model: "DeepSeek-V4.1-Flash-1017" },
-  { id: "ovh-qwen36", label: "Qwen 3.6 35B", url: OVH_CHAT, model: "qwen3.6-35b-a3b" },
-  { id: "ovh-mistral", label: "Mistral Small 3.2", url: OVH_CHAT, model: "Mistral-Small-3.2-24B-Instruct-2506" },
-  { id: "ovh-llama", label: "Llama 3.3 70B", url: OVH_CHAT, model: "Meta-Llama-3_3-70B-Instruct" },
-  { id: "ovh-qwen35", label: "Qwen 3.5 9B", url: OVH_CHAT, model: "Qwen3.5-9B" },
-  { id: "ovh-nemotron", label: "Nemotron Nano 30B", url: OVH_CHAT, model: "nemotron3-nano-30b" },
+  { id: "ovh-gptoss", host: "ovh", label: "GPT-OSS 120B", url: OVH_CHAT, model: "gpt-oss-120b" },
+  { id: "kilo-lfm", host: "kilo", label: "LFM 3 1.7B", url: KILO_CHAT, model: "liquid/lfm-3-1.7b:free" },
+  { id: "ovh-deepseek", host: "ovh", label: "DeepSeek V4.1 Flash", url: OVH_CHAT, model: "DeepSeek-V4.1-Flash-1017" },
+  { id: "kilo-lightning", host: "kilo", label: "Nemotron 3.5 Lightning", url: KILO_CHAT, model: "nvidia/nemotron-3.5-lightning:free", extra: NO_REASONING },
+  { id: "ovh-qwen36", host: "ovh", label: "Qwen 3.6 35B", url: OVH_CHAT, model: "qwen3.6-35b-a3b" },
+  { id: "kilo-solar", host: "kilo", label: "Solar Mini", url: KILO_CHAT, model: "upstage/solar-mini-4-5-free" },
+  { id: "ovh-mistral", host: "ovh", label: "Mistral Small 3.2", url: OVH_CHAT, model: "Mistral-Small-3.2-24B-Instruct-2506" },
+  { id: "kilo-super", host: "kilo", label: "Nemotron 3.5 Super", url: KILO_CHAT, model: "nvidia/nemotron-3.5-super-vl:free", extra: NO_REASONING },
+  { id: "ovh-llama", host: "ovh", label: "Llama 3.3 70B", url: OVH_CHAT, model: "Meta-Llama-3_3-70B-Instruct" },
+  { id: "kilo-auto", host: "kilo", label: "Kilo Auto Free", url: KILO_CHAT, model: "kilo-auto/free" },
+  { id: "ovh-qwen35", host: "ovh", label: "Qwen 3.5 9B", url: OVH_CHAT, model: "Qwen3.5-9B" },
+  { id: "ovh-nemotron", host: "ovh", label: "Nemotron Nano 30B", url: OVH_CHAT, model: "nemotron3-nano-30b" },
 ];
 
 const COOLDOWN_MS = 20_000;
-const FIRST_TOKEN_TIMEOUT_MS = 6_000;
+const FIRST_TOKEN_TIMEOUT_MS = 7_000;
 const TOTAL_TIMEOUT_MS = 60_000;
 
 function looksBroken(text) {
@@ -102,6 +112,7 @@ async function* streamBackend(backend, messages, fetchImpl, opts = {}) {
           stream: true,
           temperature: 0.6,
           max_tokens: opts.maxTokens || 700,
+          ...(backend.extra || {}),
         }),
         signal: ctl.signal,
       });
@@ -179,6 +190,7 @@ export class FreeAIProvider {
     this.fetch = options.fetchImpl || fetch;
     this.backends = options.backends || FREE_BACKENDS;
     this.cooldown = new Map();
+    this.hostCooldown = new Map();
     this.lastGood = null;
     this.notesProvider = options.notesProvider || (() => []);
     this.builtinFetch = options.builtinFetch || fetch;
@@ -194,7 +206,7 @@ export class FreeAIProvider {
     const ready = [];
     const cooling = [];
     for (const b of this.backends) {
-      if ((this.cooldown.get(b.id) || 0) > now) cooling.push(b);
+      if ((this.cooldown.get(b.id) || 0) > now || (this.hostCooldown.get(b.host) || 0) > now) cooling.push(b);
       else ready.push(b);
     }
     if (this.lastGood) ready.sort((a, b) => (a.id === this.lastGood ? -1 : b.id === this.lastGood ? 1 : 0));
@@ -220,12 +232,19 @@ export class FreeAIProvider {
     const status = err?.status;
     const ms = status === 429 ? COOLDOWN_MS : /timed out/.test(String(err?.message)) ? 20_000 : 15_000;
     this.cooldown.set(b.id, Date.now() + ms);
+    // A 429/5xx is usually host-wide (shared IP limit): pause that whole host briefly
+    // so the next request goes straight to the other independent host.
+    if (b.host && (status === 429 || status >= 500)) this.hostCooldown.set(b.host, Date.now() + (status === 429 ? 30_000 : 15_000));
     if (this.lastGood === b.id) this.lastGood = null;
   }
 
   async *chatStream(messages, opts = {}) {
     const errors = [];
+    const skipHosts = new Set();
+    const deadline = Date.now() + 22_000;
     for (const b of this.ordered()) {
+      if (b.host && skipHosts.has(b.host)) continue;
+      if (Date.now() > deadline && errors.length) break;
       let started = false;
       let collected = "";
       try {
@@ -243,6 +262,7 @@ export class FreeAIProvider {
       } catch (err) {
         errors.push(String(err.message || err));
         this.markFailure(b, err);
+        if (b.host && (err?.status === 429 || err?.status >= 500)) skipHosts.add(b.host);
         if (started) return; // partial reply already delivered; don't duplicate
       }
     }
