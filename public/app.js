@@ -113,6 +113,10 @@
     h = h.replace(/```([\s\S]*?)```/g, (_, c) => "<pre><code>" + c.replace(/^\w*\n/, "") + "</code></pre>");
     h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
     h = h.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    h = h.replace(/\[([^\]\n]+)\]\((\/api\/[^)\s]+|https:\/\/[^)\s]+)\)/g, (_, label, href) => {
+      const dl = href.indexOf("/api/tinkercad/stl/") === 0 ? ' class="stl-download" download' : ' target="_blank" rel="noopener"';
+      return '<a href="' + href + '"' + dl + ">" + label + "</a>";
+    });
     h = h.replace(/(^|\n)((?:[ \t]*[-*•] .+(?:\n|$))+)/g, (_, lead, block) => {
       const items = block.trim().split(/\n/).map((line) => "<li>" + line.replace(/^[ \t]*[-*•]\s+/, "") + "</li>").join("");
       return lead + "<ul>" + items + "</ul>";

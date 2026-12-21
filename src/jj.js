@@ -2,6 +2,7 @@
 
 import { SYSTEM_PROMPT } from "./config.js";
 import { cleanTranscript } from "./transcript.js";
+import { parseTinkercadRequest, buildAndVerifyDesign, formatDesignReply } from "./tinkercad.js";
 import { NO_VISION_REPLY } from "./vision.js";
 import { nowIso } from "./ids.js";
 import { conversationTopicText, isCompletelyOffTopic, offTopicLimitMs } from "./topic.js";
@@ -209,6 +210,21 @@ export class JJ {
         this.bus.publish("conversations_changed", {});
         yield { type: "token", text: quickReply };
         yield { type: "done", conversation_id: cid, reply: quickReply, offline: false, sources: [], fast_path: true };
+        return;
+      }
+
+      // Tinkercad 3D measurement & design engine (build, measure with Ruler, self-correct <=0.05mm, export STL).
+      if (!this.designByConv) this.designByConv = new Map();
+      const prevDesign = this.designByConv.get(cid) || null;
+      const cadSpec = parseTinkercadRequest(message, prevDesign);
+      if (cadSpec) {
+        const cadRes = buildAndVerifyDesign(cadSpec);
+        this.designByConv.set(cid, cadRes.spec);
+        const reply = formatDesignReply(cadRes);
+        await this.memory.addMessage(cid, "assistant", reply, source, { offline: false });
+        this.bus.publish("conversations_changed", {});
+        yield { type: "token", text: reply };
+        yield { type: "done", conversation_id: cid, reply, offline: false, sources: [], tinkercad: { spec: cadRes.spec, measure: cadRes.measure, fullMeasure: cadRes.fullMeasure, maxErrorMm: cadRes.maxErrorMm, stlUrl: cadRes.stlUrl, triangles: cadRes.triangles, stlCheck: cadRes.stlCheck } };
         return;
       }
 

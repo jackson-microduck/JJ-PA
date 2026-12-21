@@ -22,6 +22,7 @@ import { PostgresStore } from "./storage/postgres.js";
 import { Finder } from "./finder.js";
 import { Fixie } from "./fixie.js";
 import { JJ } from "./jj.js";
+import { getStoredStl } from "./tinkercad.js";
 import { createProvider } from "./ai/provider.js";
 import { authStatus, driveStoreFromSession, mountAuth, requireAllowedUser } from "./auth.js";
 import { createWebSearch } from "./websearch.js";
@@ -197,6 +198,14 @@ export async function createApp(options = {}) {
   });
 
   app.use(requireAllowedUser);
+
+  app.get("/api/tinkercad/stl/:id", (req, res) => {
+    const item = getStoredStl(req.params.id);
+    if (!item) return res.status(404).json({ error: "STL not found" });
+    res.setHeader("Content-Type", "model/stl; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="' + item.filename + '"');
+    res.send(item.stl);
+  });
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, app: APP_NAME, version: APP_VERSION });
