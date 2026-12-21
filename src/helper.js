@@ -1,11 +1,30 @@
 /** JJ-PA Computer Control Helper bridge: per-browser-session tokens, command queue, pre-paired helper scripts. */
 
 import crypto from "node:crypto";
+import { MAC_ACTIONS, validateMacArgs, parseMacCommand, detectGuardedRequest, GUARD_REPLIES } from "./mac-commands.js";
+
+export { detectGuardedRequest, GUARD_REPLIES, parseMacCommand };
 
 export const ALLOWED_ACTIONS = new Set([
   "open_app", "open_url", "open_finder", "volume", "list_apps", "clipboard_set",
   "notify", "screenshot", "lock_screen", "play_pause",
+  ...MAC_ACTIONS,
 ]);
+
+const MAC_ONLY = new Set(MAC_ACTIONS);
+
+/** Validate a command before it is queued. Returns sanitized command or null. */
+export function validateCommand(cmd) {
+  if (!cmd || !ALLOWED_ACTIONS.has(cmd.action)) return null;
+  if (MAC_ONLY.has(cmd.action)) {
+    const args = validateMacArgs(cmd.action, cmd.args);
+    return args ? { action: cmd.action, args } : null;
+  }
+  const a = cmd.args || {};
+  if (cmd.action === "open_app") { const app = sanitizeAppName(a.app); return app ? { action: cmd.action, args: { app } } : null; }
+  if (cmd.action === "open_url") { const url = sanitizeUrl(a.url); return url ? { action: cmd.action, args: { url } } : null; }
+  return { action: cmd.action, args: a };
+}
 
 const TOKEN_IDLE_MS = 6 * 3600 * 1000;
 const HELPER_STALE_MS = 75 * 1000;
@@ -61,6 +80,11 @@ export function parseComputerCommand(message) {
     .replace(/^please\s+/i, "");
   const low = m.toLowerCase();
   let x;
+
+  const guarded = detectGuardedRequest(m);
+  if (guarded) return { action: "guarded", args: { kind: guarded } };
+  const macCmd = parseMacCommand(m);
+  if (macCmd) return macCmd;
 
   if ((x = /^(?:copy|put)\s+["“]?(.+?)["”]?\s+(?:to|in|into|on)\s+(?:the |my )?clipboard\b/i.exec(m))) {
     return { action: "clipboard_set", args: { text: cleanText(x[1]) } };
@@ -236,6 +260,10 @@ export class HelperBridge {
     return new Promise((resolve) => {
       if (!this.isConnected(s)) return resolve({ ok: false, error: "not_connected" });
       if (!ALLOWED_ACTIONS.has(cmd.action)) return resolve({ ok: false, error: "unsupported_action" });
+      const safe = validateCommand(cmd);
+      if (!safe) return resolve({ ok: false, error: "invalid_command" });
+      cmd = safe;
+      if (MAC_ONLY.has(cmd.action) && s.os === "win") return resolve({ ok: false, error: "This control is only available on a Mac." });
       const id = crypto.randomBytes(8).toString("hex");
       const timer = setTimeout(() => {
         s.pending.delete(id);
@@ -364,6 +392,457 @@ except Exception:
 v=a.get(sys.argv[1],"")
 print("" if v is None else v)' "$2" 2>/dev/null; }
 
+# ---------- JJ-PA extended Mac controls (strictly allowlisted) ----------
+JJDIR="$HOME/.jj-pa-helper"
+mkdir -p "$JJDIR" 2>/dev/null
+AX_ERR="Allow Terminal in System Settings > Privacy & Security > Accessibility so JJ can do this."
+VIRT_FILE="$JJDIR/virtual-display.txt"
+
+pane_id() {
+  case "$1" in
+    wifi) echo com.apple.wifi-settings-extension ;;
+    bluetooth) echo com.apple.BluetoothSettings ;;
+    displays|airplay) echo com.apple.Displays-Settings.extension ;;
+    sound) echo com.apple.Sound-Settings.extension ;;
+    accessibility|nearby_devices) echo com.apple.Accessibility-Settings.extension ;;
+    privacy) echo com.apple.settings.PrivacySecurity.extension ;;
+    battery) echo com.apple.Battery-Settings.extension ;;
+    notifications) echo com.apple.Notifications-Settings.extension ;;
+    focus) echo com.apple.Focus-Settings.extension ;;
+    general) echo com.apple.systempreferences.GeneralSettings ;;
+    keyboard) echo com.apple.Keyboard-Settings.extension ;;
+    trackpad) echo com.apple.Trackpad-Settings.extension ;;
+    sharing) echo com.apple.Sharing-Settings.extension ;;
+    desktop|iphone_mirroring) echo com.apple.Desktop-Settings.extension ;;
+    *) echo "" ;;
+  esac
+}
+open_pane() { local p; p="$(pane_id "$1")"; [ -n "$p" ] && open "x-apple.systempreferences:$p" >/dev/null 2>&1; }
+valid_name() { [[ "$1" =~ ^[[:alnum:]][[:alnum:][:space:]._\\'\\(\\)\\&-]{0,79}$ ]]; }
+osa() { osascript "$@" 2>/dev/null; }
+
+cc_click() {
+  osa - "$1" "$2" <<'OSA'
+on run argv
+  set want to item 1 of argv
+  set subWant to item 2 of argv
+  tell application "System Events"
+    tell process "ControlCenter"
+      repeat with mi in (menu bar items of menu bar 1)
+        try
+          if (description of mi as text) contains want then
+            click mi
+            delay 0.8
+            if subWant is "" then return "ok"
+            repeat with e in (entire contents of window 1)
+              try
+                set d to ""
+                try
+                  set d to (description of e as text)
+                end try
+                try
+                  set d to d & " " & (name of e as text)
+                end try
+                if d contains subWant then
+                  click e
+                  return "ok"
+                end if
+              end try
+            end repeat
+            key code 53
+            return "notfound"
+          end if
+        end try
+      end repeat
+    end tell
+  end tell
+  return "nomenu"
+end run
+OSA
+}
+
+front_app() { osa -e 'tell application "System Events" to get name of first application process whose frontmost is true'; }
+
+write_swift_src() {
+  cat > "$JJDIR/jj-virtual-display.swift" <<'SWIFT'
+// JJ-PA virtual display holder. Uses the macOS CGVirtualDisplay classes through the Objective-C runtime.
+import Foundation
+import CoreGraphics
+
+let dir = NSString(string: "~/.jj-pa-helper").expandingTildeInPath
+let infoPath = dir + "/virtual-display.txt"
+
+func fail(_ msg: String) -> Never {
+  print("unavailable: " + msg)
+  exit(2)
+}
+
+guard let descriptorClass = NSClassFromString("CGVirtualDisplayDescriptor") as? NSObject.Type,
+      let displayClass = NSClassFromString("CGVirtualDisplay") as? NSObject.Type,
+      let modeClass = NSClassFromString("CGVirtualDisplayMode") as? NSObject.Type,
+      let settingsClass = NSClassFromString("CGVirtualDisplaySettings") as? NSObject.Type else {
+  fail("CGVirtualDisplay is not available on this macOS version")
+}
+
+let descriptor = descriptorClass.init()
+descriptor.setValue(DispatchQueue.main, forKey: "queue")
+descriptor.setValue("JJ-PA Virtual Display", forKey: "name")
+descriptor.setValue(1920, forKey: "maxPixelsWide")
+descriptor.setValue(1080, forKey: "maxPixelsHigh")
+descriptor.setValue(NSSize(width: 508, height: 285), forKey: "sizeInMillimeters")
+descriptor.setValue(0x4A4A, forKey: "vendorID")
+descriptor.setValue(0x0001, forKey: "productID")
+descriptor.setValue(0x0001, forKey: "serialNum")
+
+let allocSel = NSSelectorFromString("alloc")
+guard let allocated = (displayClass as AnyObject).perform(allocSel)?.takeUnretainedValue(),
+      let display = (allocated as AnyObject).perform(NSSelectorFromString("initWithDescriptor:"), with: descriptor)?.takeUnretainedValue() as? NSObject else {
+  fail("could not create the virtual display")
+}
+
+typealias ModeInit = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> AnyObject
+let modeSel = NSSelectorFromString("initWithWidth:height:refreshRate:")
+guard let modeAlloc = (modeClass as AnyObject).perform(allocSel)?.takeUnretainedValue(),
+      let modeMethod = class_getInstanceMethod(modeClass, modeSel) else { fail("virtual display mode unavailable") }
+let modeInit = unsafeBitCast(method_getImplementation(modeMethod), to: ModeInit.self)
+let mode = modeInit(modeAlloc, modeSel, 1920, 1080, 60.0)
+
+let settings = settingsClass.init()
+settings.setValue(0, forKey: "hiDPI")
+settings.setValue([mode], forKey: "modes")
+let applySel = NSSelectorFromString("applySettings:")
+guard display.responds(to: applySel) else { fail("could not configure the virtual display") }
+_ = display.perform(applySel, with: settings)
+
+let displayID = (display.value(forKey: "displayID") as? UInt32) ?? 0
+try? "\\(displayID)".write(toFile: infoPath, atomically: true, encoding: .utf8)
+print("created \\(displayID)")
+
+signal(SIGTERM) { _ in exit(0) }
+signal(SIGINT) { _ in exit(0) }
+RunLoop.main.run()
+SWIFT
+}
+
+virt_running() { [ -s "$JJDIR/virtual.pid" ] && kill -0 "$(cat "$JJDIR/virtual.pid")" 2>/dev/null; }
+bd_cli() { command -v betterdisplaycli 2>/dev/null || { [ -x "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay" ] && echo "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay"; }; }
+
+virtual_display_cmd() {
+  local op="$1" bd
+  case "$op" in
+    status)
+      if virt_running; then out="The JJ-PA virtual display is running (display ID $(cat "$VIRT_FILE" 2>/dev/null))."
+      else out="No virtual display is running. Say 'create a virtual display' to start one."; fi ;;
+    list_displays)
+      out="$(/usr/bin/python3 -c 'import Quartz
+ids=Quartz.CGGetActiveDisplayList(16,None,None)[1]
+print("; ".join(("main " if Quartz.CGDisplayIsMain(i) else "")+"display "+str(i)+" "+str(int(Quartz.CGDisplayBounds(i).size.width))+"x"+str(int(Quartz.CGDisplayBounds(i).size.height)) for i in ids))' 2>/dev/null)"
+      [ -z "$out" ] && out="$(system_profiler SPDisplaysDataType 2>/dev/null | grep -E '^ {4,8}[A-Za-z].*:$|Resolution' | sed 's/^ *//' | tr '\\n' ';')"
+      virt_running && out="$out; JJ-PA virtual display ID $(cat "$VIRT_FILE" 2>/dev/null)" ;;
+    create)
+      if virt_running; then out="The virtual display is already running."; return; fi
+      bd="$(bd_cli)"
+      if [ -n "$bd" ] && "$bd" create -type=VirtualScreen -virtualScreenName="JJ-PA Virtual Display" >/dev/null 2>&1; then
+        echo betterdisplay > "$JJDIR/virtual.kind"; sleep 100000 & echo $! > "$JJDIR/virtual.pid"
+        out="Created a hidden virtual display with BetterDisplay."; return
+      fi
+      if ! command -v swiftc >/dev/null 2>&1 || ! swiftc --version >/dev/null 2>&1; then
+        ok=false; err="A virtual display needs Apple's built-in Swift compiler (from Apple's free Command Line Tools: xcode-select --install) or the free BetterDisplay app. Neither is ready on this Mac yet."; return
+      fi
+      write_swift_src
+      if [ ! -x "$JJDIR/jj-virtual-display" ] || [ "$JJDIR/jj-virtual-display.swift" -nt "$JJDIR/jj-virtual-display" ]; then
+        swiftc -O -o "$JJDIR/jj-virtual-display" "$JJDIR/jj-virtual-display.swift" >"$JJDIR/swiftc.log" 2>&1 || { ok=false; err="Could not build the virtual display helper on this Mac."; return; }
+      fi
+      ( "$JJDIR/jj-virtual-display" > "$JJDIR/virtual.log" 2>&1 & echo $! > "$JJDIR/virtual.pid" )
+      sleep 2
+      if virt_running && [ -s "$VIRT_FILE" ]; then
+        echo swift > "$JJDIR/virtual.kind"
+        out="Created a hidden 1920x1080 virtual display (ID $(cat "$VIRT_FILE")). Your main screen stays as it is."
+      else
+        ok=false; err="$(head -c 200 "$JJDIR/virtual.log" 2>/dev/null)"; [ -z "$err" ] && err="The virtual display could not start on this macOS version."
+      fi ;;
+    destroy)
+      if virt_running; then
+        if [ "$(cat "$JJDIR/virtual.kind" 2>/dev/null)" = "betterdisplay" ]; then
+          bd="$(bd_cli)"; [ -n "$bd" ] && "$bd" discard -type=VirtualScreen -virtualScreenName="JJ-PA Virtual Display" >/dev/null 2>&1
+        fi
+        pkill -f "$JJDIR/jj-virtual-display" >/dev/null 2>&1
+        kill "$(cat "$JJDIR/virtual.pid")" 2>/dev/null
+      fi
+      : > "$JJDIR/virtual.pid" 2>/dev/null
+      out="Closed the virtual display." ;;
+    *) ok=false; err="Unknown virtual display action" ;;
+  esac
+}
+
+display_bounds() {
+  /usr/bin/python3 - "$1" <<'PY' 2>/dev/null
+import sys, os, Quartz
+want = sys.argv[1]
+ids = list(Quartz.CGGetActiveDisplayList(16, None, None)[1])
+main = Quartz.CGMainDisplayID()
+target = main
+if want == "virtual":
+    try:
+        vid = int(open(os.path.expanduser("~/.jj-pa-helper/virtual-display.txt")).read().strip())
+    except Exception:
+        vid = None
+    others = [i for i in ids if i != main]
+    if vid in ids: target = vid
+    elif others: target = others[-1]
+    else: sys.exit(3)
+b = Quartz.CGDisplayBounds(target)
+print(int(b.origin.x), int(b.origin.y), int(b.size.width), int(b.size.height))
+PY
+}
+
+move_window() {
+  local app="$1" where="$2" pos="$3" b x y w h res
+  valid_name "$app" || { ok=false; err="Invalid app name"; return; }
+  case "$where" in main|virtual) ;; *) ok=false; err="Invalid display"; return ;; esac
+  b="$(display_bounds "$where")" || { ok=false; err="No virtual display is running. Say 'create a virtual display' first."; return; }
+  read -r x y w h <<< "$b"
+  [[ "$x$y$w$h" =~ ^-?[0-9]+-?[0-9]+[0-9]+[0-9]+$ ]] || { ok=false; err="Could not read display bounds"; return; }
+  res="$(osa - "$app" "$x" "$y" "$w" "$h" "$pos" "$where" <<'OSA'
+on run argv
+  set appName to item 1 of argv
+  set dx to (item 2 of argv) as integer
+  set dy to (item 3 of argv) as integer
+  set dw to (item 4 of argv) as integer
+  set dh to (item 5 of argv) as integer
+  set pos to item 6 of argv
+  set bringFront to (item 7 of argv) is "main"
+  tell application "System Events"
+    if not (exists process appName) then return "notrunning"
+    tell process appName
+      if (count of windows) is 0 then return "nowindow"
+      if pos is "left" then
+        set position of window 1 to {dx, dy + 25}
+        set size of window 1 to {dw / 2, dh - 25}
+      else if pos is "right" then
+        set position of window 1 to {dx + dw / 2, dy + 25}
+        set size of window 1 to {dw / 2, dh - 25}
+      else if pos is "maximize" then
+        set position of window 1 to {dx, dy + 25}
+        set size of window 1 to {dw, dh - 25}
+      else
+        set position of window 1 to {dx + 40, dy + 60}
+      end if
+      if bringFront then set frontmost to true
+    end tell
+  end tell
+  return "ok"
+end run
+OSA
+)"
+  case "$res" in
+    ok) out="Moved $app." ;;
+    notrunning) ok=false; err="$app isn't running" ;;
+    nowindow) ok=false; err="$app has no open window" ;;
+    *) ok=false; err="$AX_ERR" ;;
+  esac
+}
+
+run_extended() {
+  local action="$1" args="$2" op feature value app device name
+  op="$(aget "$args" op)"; feature="$(aget "$args" feature)"; value="$(aget "$args" value)"
+  app="$(aget "$args" app)"; device="$(aget "$args" device)"; name="$(aget "$args" name)"
+  case "$action" in
+    virtual_display) virtual_display_cmd "$op" ;;
+    list_windows)
+      local procs p w list=""
+      procs="$(osa -e 'tell application "System Events" to get name of every application process whose background only is false')" || { ok=false; err="$AX_ERR"; return; }
+      IFS=',' read -ra arr <<< "$procs"
+      for p in "\${arr[@]}"; do
+        p="$(echo "$p" | sed 's/^ *//')"
+        valid_name "$p" || continue
+        w="$(osa -e "tell application \\"System Events\\" to tell process \\"$p\\" to get name of every window")"
+        [ -n "$w" ] && list="$list$p: $w; "
+      done
+      out="\${list:-No open windows found.}" ;;
+    move_window_to_display)
+      local d; d="$(aget "$args" display)"; move_window "$app" "$d" ""
+      $ok && { [ "$d" = "virtual" ] && out="Moved $app to the hidden virtual display." || out="Moved $app to your main display."; } ;;
+    slide_window_to_main) move_window "$app" main ""; $ok && out="Slid $app over to your main display." ;;
+    tile_window)
+      local pos; pos="$(aget "$args" position)"
+      case "$pos" in left|right|maximize) ;; *) ok=false; err="Invalid position"; return ;; esac
+      move_window "$app" main "$pos"; $ok && out="Tiled $app ($pos)." ;;
+    airplay)
+      case "$op" in
+        status) out="$(system_profiler SPDisplaysDataType 2>/dev/null | grep -E '^ {4,8}[A-Za-z].*:$|AirPlay|Mirror' | sed 's/^ *//' | tr '\\n' ';')"; [ -z "$out" ] && out="Could not read display status." ;;
+        open_menu) open_pane displays; out="Opened Displays settings, where AirPlay Display is listed." ;;
+        connect)
+          valid_name "$device" || { ok=false; err="Invalid device name"; return; }
+          local r; r="$(cc_click "Screen Mirroring" "$device")"
+          [ "$r" = "ok" ] || r="$(cc_click "Display" "$device")"
+          if [ "$r" = "ok" ]; then out="Started AirPlay to $device."
+          else open_pane displays; ok=false; err="I couldn't pick $device automatically, so I opened Displays settings where you can choose it under AirPlay Display."; fi ;;
+        disconnect)
+          cc_click "Screen Mirroring" "" >/dev/null
+          open_pane displays; out="Opened Displays settings so AirPlay can be stopped; choose your Mac's display there if it is still mirroring." ;;
+        *) ok=false; err="Unknown AirPlay action" ;;
+      esac ;;
+    bluetooth)
+      case "$op" in
+        status|list_devices)
+          out="$(system_profiler SPBluetoothDataType -json 2>/dev/null | /usr/bin/python3 -c 'import sys,json
+d=json.load(sys.stdin).get("SPBluetoothDataType",[{}])[0]
+state=str((d.get("controller_properties") or {}).get("controller_state","unknown")).replace("attrib_","")
+names=[]
+for key in ("device_connected","device_not_connected"):
+  for entry in d.get(key,[]) or []:
+    for n in entry: names.append(n+(" (connected)" if key=="device_connected" else ""))
+if sys.argv[1]=="status": print("Bluetooth is "+state+".", end=" ")
+print(("Devices: "+", ".join(names)+".") if names else "No paired Bluetooth devices found.")' "$op" 2>/dev/null)"
+          [ -z "$out" ] && { ok=false; err="Could not read Bluetooth status."; } ;;
+        on|off|toggle)
+          if command -v blueutil >/dev/null 2>&1; then
+            case "$op" in on) blueutil --power 1 ;; off) blueutil --power 0 ;; toggle) blueutil --power toggle ;; esac >/dev/null 2>&1
+            out="Bluetooth $op done."
+          else
+            open_pane bluetooth; out="Opened Bluetooth settings so you can turn Bluetooth $op. The free blueutil tool would let me switch it directly."
+          fi ;;
+        connect|disconnect)
+          valid_name "$device" || { ok=false; err="Invalid device name"; return; }
+          if command -v blueutil >/dev/null 2>&1; then
+            local addr
+            addr="$(blueutil --paired --format json 2>/dev/null | /usr/bin/python3 -c 'import sys,json
+want=sys.argv[1].lower()
+for d in json.load(sys.stdin):
+  if want in str(d.get("name","")).lower(): print(d.get("address","")); break' "$device" 2>/dev/null)"
+            if [ -n "$addr" ] && [[ "$addr" =~ ^[0-9a-fA-F:-]+$ ]]; then
+              if [ "$op" = "connect" ]; then blueutil --connect "$addr" >/dev/null 2>&1 && out="Connected $device." || { ok=false; err="Could not connect $device."; }
+              else blueutil --disconnect "$addr" >/dev/null 2>&1 && out="Disconnected $device." || { ok=false; err="Could not disconnect $device."; }; fi
+            else ok=false; err="I couldn't find a paired device named $device."; fi
+          else
+            local r; r="$(cc_click "Bluetooth" "$device")"
+            if [ "$r" = "ok" ]; then out="Clicked $device in the Bluetooth menu."; else open_pane bluetooth; out="Opened Bluetooth settings so you can $op $device."; fi
+          fi ;;
+        open_settings) open_pane bluetooth; out="Opened Bluetooth settings." ;;
+        *) ok=false; err="Unknown Bluetooth action" ;;
+      esac ;;
+    nearby_devices)
+      case "$op" in
+        open)
+          open_pane nearby_devices
+          osa -e 'delay 1.2
+tell application "System Events" to tell process "System Settings"
+  repeat with e in (entire contents of window 1)
+    try
+      if (name of e as text) is "Control Nearby Devices" then
+        click e
+        exit repeat
+      end if
+    end try
+  end repeat
+end tell' >/dev/null
+          out="Opened Accessibility settings for Control Nearby Devices." ;;
+        *) out="Control Nearby Devices is in System Settings > Accessibility. macOS asks once to allow Accessibility for Terminal (the JJ-PA Helper); after you approve it, JJ can move windows and use Control Center." ;;
+      esac ;;
+    iphone_mirroring)
+      case "$op" in
+        open)
+          open -a "iPhone Mirroring" >/dev/null 2>&1 || open "/System/Applications/iPhone Mirroring.app" >/dev/null 2>&1 || { ok=false; err="iPhone Mirroring isn't available on this Mac."; return; }
+          if [ "$(aget "$args" background)" = "true" ]; then sleep 1.5; move_window "iPhone Mirroring" virtual ""; $ok && out="Opened iPhone Mirroring on the hidden virtual display."; else out="Opened iPhone Mirroring."; fi ;;
+        status)
+          if pgrep -xq "iPhone Mirroring"; then
+            local pos vb where="your main display"
+            pos="$(osa -e 'tell application "System Events" to tell process "iPhone Mirroring" to get position of window 1')"
+            vb="$(display_bounds virtual)"
+            if [ -n "$pos" ] && [ -n "$vb" ]; then
+              local px vx; px="$(echo "$pos" | cut -d, -f1 | tr -d ' ')"; vx="$(echo "$vb" | cut -d' ' -f1)"
+              [[ "$px" =~ ^-?[0-9]+$ ]] && [[ "$vx" =~ ^-?[0-9]+$ ]] && [ "$vx" -ne 0 ] && { [ "$vx" -gt 0 ] && [ "$px" -ge "$vx" ] || [ "$vx" -lt 0 ] && [ "$px" -lt 0 ]; } && where="the virtual display"
+            fi
+            out="iPhone Mirroring is running, on $where."
+          else out="iPhone Mirroring isn't running."; fi ;;
+        move_to_virtual_display) move_window "iPhone Mirroring" virtual ""; $ok && out="Moved iPhone Mirroring to the hidden virtual display." ;;
+        slide_to_main) move_window "iPhone Mirroring" main ""; $ok && out="Slid iPhone Mirroring onto your main display." ;;
+        close) osa -e 'tell application "iPhone Mirroring" to quit' >/dev/null && out="Closed iPhone Mirroring." || { ok=false; err="Could not close iPhone Mirroring."; } ;;
+        open_settings) open_pane desktop; out="Opened Desktop & Dock settings, which include iPhone Mirroring options." ;;
+        *) ok=false; err="Unknown iPhone Mirroring action" ;;
+      esac ;;
+    wifi)
+      local dev; dev="$(networksetup -listallhardwareports 2>/dev/null | awk '/Wi-Fi|AirPort/{getline; print $2; exit}')"; [ -z "$dev" ] && dev=en0
+      case "$op" in
+        status) out="$(networksetup -getairportpower "$dev" 2>/dev/null). $(networksetup -getairportnetwork "$dev" 2>/dev/null)." ;;
+        on) networksetup -setairportpower "$dev" on >/dev/null 2>&1 && out="Turned Wi-Fi on." || { ok=false; err="Could not turn Wi-Fi on."; } ;;
+        off) networksetup -setairportpower "$dev" off >/dev/null 2>&1 && out="Turned Wi-Fi off." || { ok=false; err="Could not turn Wi-Fi off."; } ;;
+        open_settings) open_pane wifi; out="Opened Wi-Fi settings." ;;
+        *) ok=false; err="Unknown Wi-Fi action" ;;
+      esac ;;
+    appearance)
+      case "$feature:$value" in
+        dark_mode:status) out="Dark mode is $(osa -e 'tell application "System Events" to tell appearance preferences to get dark mode')." ;;
+        dark_mode:toggle) osa -e 'tell application "System Events" to tell appearance preferences to set dark mode to not dark mode' >/dev/null && out="Toggled dark mode." || { ok=false; err="$AX_ERR"; } ;;
+        dark_mode:on) osa -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' >/dev/null && out="Turned on dark mode." || { ok=false; err="$AX_ERR"; } ;;
+        dark_mode:off) osa -e 'tell application "System Events" to tell appearance preferences to set dark mode to false' >/dev/null && out="Turned off dark mode." || { ok=false; err="$AX_ERR"; } ;;
+        brightness:up) osa -e 'tell application "System Events" to key code 144' >/dev/null || { ok=false; err="$AX_ERR"; } ;;
+        brightness:down) osa -e 'tell application "System Events" to key code 145' >/dev/null || { ok=false; err="$AX_ERR"; } ;;
+        brightness:status) open_pane displays; out="Opened Displays settings, where brightness is shown." ;;
+        night_shift:*) open_pane displays; out="Opened Displays settings, where Night Shift is." ;;
+        *) ok=false; err="Unknown appearance action" ;;
+      esac ;;
+    focus)
+      case "$op" in
+        status) out="Say 'open Focus settings' to see Focus, or name a Focus shortcut to run it." ;;
+        open_menu) local r; r="$(cc_click "Focus" "")"; [ "$r" = "ok" ] || open_pane focus; out="Opened Focus controls." ;;
+        run_shortcut) valid_name "$name" || { ok=false; err="Invalid shortcut name"; return; }
+          shortcuts run "$name" >/dev/null 2>&1 && out="Ran the $name shortcut." || { ok=false; err="I couldn't find a shortcut named $name."; } ;;
+        *) ok=false; err="Unknown Focus action" ;;
+      esac ;;
+    settings)
+      local pane; pane="$(aget "$args" pane)"
+      [ -n "$(pane_id "$pane")" ] && open_pane "$pane" && out="Opened $pane settings." || { ok=false; err="Unknown settings pane"; } ;;
+    battery)
+      case "$op" in
+        status) out="$(pmset -g batt 2>/dev/null | tr '\\n' ' ' | sed 's/  */ /g')" ;;
+        keep_awake)
+          if [ "$value" = "off" ]; then
+            [ -s "$JJDIR/caffeinate.pid" ] && kill "$(cat "$JJDIR/caffeinate.pid")" 2>/dev/null; : > "$JJDIR/caffeinate.pid"; out="Your Mac can sleep normally again."
+          else
+            [ -s "$JJDIR/caffeinate.pid" ] && kill "$(cat "$JJDIR/caffeinate.pid")" 2>/dev/null
+            ( caffeinate -dimsu >/dev/null 2>&1 & echo $! > "$JJDIR/caffeinate.pid" ); out="Keeping your Mac awake."
+          fi ;;
+        sleep_display) pmset displaysleepnow >/dev/null 2>&1 && out="Put the display to sleep." ;;
+        *) ok=false; err="Unknown battery action" ;;
+      esac ;;
+    shortcuts)
+      case "$op" in
+        list) out="$(shortcuts list 2>/dev/null | head -40 | tr '\\n' ',' | sed 's/,$//')"; [ -z "$out" ] && out="No shortcuts found." ;;
+        run) valid_name "$name" || { ok=false; err="Invalid shortcut name"; return; }
+          shortcuts run "$name" >/dev/null 2>&1 && out="Ran the $name shortcut." || { ok=false; err="I couldn't find a shortcut named $name."; } ;;
+        *) ok=false; err="Unknown Shortcuts action" ;;
+      esac ;;
+    media)
+      case "$op" in
+        next)
+          if pgrep -xq Spotify; then osa -e 'tell application "Spotify" to next track' >/dev/null; elif pgrep -xq Music; then osa -e 'tell application "Music" to next track' >/dev/null; fi; out="Skipped to the next track." ;;
+        previous)
+          if pgrep -xq Spotify; then osa -e 'tell application "Spotify" to previous track' >/dev/null; elif pgrep -xq Music; then osa -e 'tell application "Music" to previous track' >/dev/null; fi; out="Went back a track." ;;
+        status)
+          out="$(osa -e 'if application "Spotify" is running then tell application "Spotify" to return (player state as text) & ": " & name of current track')"
+          [ -z "$out" ] && out="$(osa -e 'if application "Music" is running then tell application "Music" to return (player state as text) & ": " & name of current track')"
+          out="\${out:-Nothing is playing in Music or Spotify.} Volume: $(osa -e 'output volume of (get volume settings)')%." ;;
+        play_pause)
+          if pgrep -xq Spotify; then osa -e 'tell application "Spotify" to playpause' >/dev/null; elif pgrep -xq Music; then osa -e 'tell application "Music" to playpause' >/dev/null; fi; out="Toggled play/pause." ;;
+        *) ok=false; err="Unknown media action" ;;
+      esac ;;
+    system_info)
+      case "$op" in
+        version) out="macOS $(sw_vers -productVersion 2>/dev/null) ($(uname -m))." ;;
+        frontmost) out="Frontmost app: $(front_app)." ;;
+        apps) out="$(osa -e 'tell application "System Events" to get name of every application process whose background only is false')" ;;
+        displays) virtual_display_cmd list_displays ;;
+        memory) out="$(memory_pressure 2>/dev/null | head -1). $(df -h / 2>/dev/null | tail -1 | awk '{print "Disk free: "$4" of "$2"."}')" ;;
+        *) out="macOS $(sw_vers -productVersion 2>/dev/null) ($(uname -m)). Frontmost app: $(front_app). $(df -h / 2>/dev/null | tail -1 | awk '{print "Disk free: "$4" of "$2"."}')" ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+# ---------- end extended Mac controls ----------
+
 run_cmd() {
   local action="$1" args="$2" out="" ok=true err=""
   case "$action" in
@@ -399,7 +878,7 @@ run_cmd() {
       if pgrep -xq Spotify; then osascript -e 'tell application "Spotify" to playpause' >/dev/null 2>&1
       elif pgrep -xq Music; then osascript -e 'tell application "Music" to playpause' >/dev/null 2>&1
       else osascript -e 'tell application "Music" to playpause' >/dev/null 2>&1; fi ;;
-    *) ok=false; err="Unsupported action" ;;
+    *) run_extended "$action" "$args" || { ok=false; err="Unsupported action"; } ;;
   esac
   local okjson=false; $ok && okjson=true
   post /api/helper/result "{\\\"token\\\":\\\"$TOKEN\\\",\\\"id\\\":\\\"$ID\\\",\\\"ok\\\":$okjson,\\\"output\\\":$(printf '%s' "$out" | jsonesc),\\\"error\\\":$(printf '%s' "$err" | jsonesc)}" >/dev/null
@@ -493,7 +972,7 @@ while ($true) {
       }
       'lock_screen' { rundll32.exe user32.dll,LockWorkStation }
       'play_pause' { [System.Windows.Forms.SendKeys]::SendWait([char]0xB3) }
-      default { throw 'Unsupported action' }
+      default { throw 'This control is only available on a Mac' }
     }
   } catch { $ok = $false; $err = $_.Exception.Message }
   try { Post '/api/helper/result' @{ token = $Token; id = [string]$cmd.id; ok = $ok; output = [string]$out; error = [string]$err } | Out-Null } catch { }

@@ -7,6 +7,7 @@ import { nowIso } from "./ids.js";
 import { conversationTopicText, isCompletelyOffTopic, offTopicLimitMs } from "./topic.js";
 import { builtinReply } from "./ai/builtin.js";
 import { parseComputerCommand, describeAction, NOT_CONNECTED_REPLY, PHONE_NOT_CONNECTED_REPLY } from "./helper.js";
+import { GUARD_REPLIES, isOutputAction, describeMacAction } from "./mac-commands.js";
 
 export const YES = /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please do|do it|go ahead|save it|merge(?: it| them)?|affirmative|certainly|of course)(?:\s*,?\s*(?:please|sir|jj|save it|do it|merge it|merge them))?)\s*[.!]*\s*$/i;
 export const NO = /^\s*(?:no|nope|nah|no thanks|no thank you|keep it new|new chat|keep it separate|don't|do not|negative|keep it as a new chat)(?:\s*,?\s*(?:please|sir|jj|thanks))?\s*[.!]*\s*$/i;
@@ -161,12 +162,16 @@ export class JJ {
         let reply;
         let helperPrompt = false;
         const control = { action: compCmd.action, connected };
-        if (connected) {
+        if (compCmd.action === "guarded") {
+          reply = GUARD_REPLIES[compCmd.args.kind] || GUARD_REPLIES.delete;
+          control.blocked = compCmd.args.kind;
+        } else if (connected) {
           const result = await bridge.dispatch(hs, compCmd, 10000);
           const dev = hs.os === "win" ? "Windows PC" : "Mac";
           if (result.ok) {
             reply = describeAction(compCmd, hs.os);
-            if (compCmd.action === "list_apps") reply = result.output ? `Open apps on your ${dev}: ${result.output}.` : `I couldn't see any open apps on your ${dev}.`;
+            if (isOutputAction(compCmd.action)) reply = result.output ? String(result.output).trim() : describeMacAction(compCmd);
+            else if (compCmd.action === "list_apps") reply = result.output ? `Open apps on your ${dev}: ${result.output}.` : `I couldn't see any open apps on your ${dev}.`;
           } else {
             reply = result.error === "timeout"
               ? "Your computer didn't respond in time. Make sure the JJ-PA Helper window is still open, then try again."
@@ -196,7 +201,7 @@ export class JJ {
       let prompt = this.systemPrompt(cid);
       const hsNow = ctx.helperSession;
       if (this.helperBridge && hsNow && this.helperBridge.isConnected(hsNow)) {
-        prompt += `\n\nThe JJ-PA Helper is connected, so you HAVE live computer control on the user's ${hsNow.os === "win" ? "Windows PC" : "Mac"} (open apps and websites, volume, screenshots, clipboard, list open apps, lock screen). Never say you can't control their computer. If they ask for a computer action, tell them to just say it, like "open Safari".`;
+        prompt += `\n\nThe JJ-PA Helper is connected, so you HAVE live computer control on the user's ${hsNow.os === "win" ? "Windows PC" : "Mac"} (open apps and websites, volume, screenshots, clipboard, list open apps, lock screen). Never say you can't control their computer. If they ask for a computer action, tell them to just say it, like "open Safari". Mac controls include the hidden virtual display, moving and sliding windows between displays, AirPlay, Bluetooth, Control Nearby Devices, iPhone Mirroring, Wi-Fi, dark mode, brightness, Focus, Settings panes, battery, keep awake, Shortcuts, media, and system info. When opening apps or content for background work or to cast to a TV, prefer the hidden virtual display so the main laptop screen (for example while Todd watches YouTube) stays uninterrupted, and slide finished windows over to the main display when done. iPhone Mirroring can be opened on the virtual display to keep it out of the way. Safety: never delete or remove files, folders or apps, never download files, never send messages or emails, and never leave the JJ browser tab unless Todd explicitly asks.`;
       } else {
         prompt += "\n\nComputer control works through the free JJ-PA Helper, which is not connected right now. If the user asks you to control their computer, say they can connect it by clicking Download Helper at the top and opening it once.";
       }

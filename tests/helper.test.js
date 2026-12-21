@@ -148,3 +148,139 @@ test("helper scripts embed origin", () => {
   const m = buildHelperScript("mac", "https://jj-pa.onrender.com", "tok");
   assert.ok(m.body.includes("SERVER='https://jj-pa.onrender.com'"));
 });
+
+// ---------- JM-18: extended Mac controls ----------
+import { validateMacArgs, detectGuardedRequest, MAC_ACTIONS } from "../src/mac-commands.js";
+import { validateCommand } from "../src/helper.js";
+
+test("extended Mac commands parse from natural language", () => {
+  const cases = {
+    "create a virtual display": ["virtual_display", "create"],
+    "virtual display status": ["virtual_display", "status"],
+    "close the virtual display": ["virtual_display", "destroy"],
+    "list displays": ["virtual_display", "list_displays"],
+    "AirPlay status": ["airplay", "status"],
+    "disconnect airplay": ["airplay", "disconnect"],
+    "bluetooth status": ["bluetooth", "status"],
+    "list bluetooth devices": ["bluetooth", "list_devices"],
+    "turn bluetooth off": ["bluetooth", "off"],
+    "turn bluetooth on": ["bluetooth", "on"],
+    "open control nearby devices": ["nearby_devices", "open"],
+    "open iPhone Mirroring": ["iphone_mirroring", "open"],
+    "is iPhone Mirroring running": ["iphone_mirroring", "status"],
+    "move iPhone Mirroring to the virtual display": ["iphone_mirroring", "move_to_virtual_display"],
+    "slide iPhone Mirroring to the main screen": ["iphone_mirroring", "slide_to_main"],
+    "close iPhone Mirroring": ["iphone_mirroring", "close"],
+    "wifi status": ["wifi", "status"],
+    "turn wifi off": ["wifi", "off"],
+    "list shortcuts": ["shortcuts", "list"],
+    "next song": ["media", "next"],
+    "previous track": ["media", "previous"],
+    "system info": ["system_info", "summary"],
+    "battery level": ["battery", "status"],
+    "keep my mac awake": ["battery", "keep_awake"],
+  };
+  for (const [msg, [action, op]] of Object.entries(cases)) {
+    const c = parseComputerCommand(msg);
+    assert.ok(c, msg);
+    assert.equal(c.action, action, msg);
+    assert.equal(c.args.op, op, msg);
+  }
+  assert.deepEqual(parseComputerCommand("move Safari to the virtual display"), { action: "move_window_to_display", args: { app: "Safari", display: "virtual" } });
+  assert.deepEqual(parseComputerCommand("slide Notes to the main display"), { action: "slide_window_to_main", args: { app: "Notes" } });
+  assert.deepEqual(parseComputerCommand("tile Notes left"), { action: "tile_window", args: { app: "Notes", position: "left" } });
+  assert.deepEqual(parseComputerCommand("turn on dark mode"), { action: "appearance", args: { feature: "dark_mode", value: "on" } });
+  assert.deepEqual(parseComputerCommand("brightness up"), { action: "appearance", args: { feature: "brightness", value: "up" } });
+  assert.deepEqual(parseComputerCommand("open displays settings"), { action: "settings", args: { pane: "displays" } });
+  assert.equal(parseComputerCommand("connect AirPlay to Living Room TV").args.device, "Living Room TV");
+  assert.equal(parseComputerCommand("run the Good Morning shortcut").args.name, "Good Morning");
+  assert.equal(parseComputerCommand("open iPhone Mirroring in the background").args.background, true);
+  // existing commands still work
+  assert.deepEqual(parseComputerCommand("open Safari"), { action: "open_app", args: { app: "Safari" } });
+  assert.deepEqual(parseComputerCommand("open Messages"), { action: "open_app", args: { app: "Messages" } });
+});
+
+test("extended command validation rejects bad ops and injection", () => {
+  assert.equal(validateMacArgs("bluetooth", { op: "explode" }), null);
+  assert.equal(validateMacArgs("airplay", { op: "connect" }), null);
+  assert.equal(validateMacArgs("shortcuts", { op: "run", name: "Good; rm -rf ~" }), null);
+  assert.equal(validateMacArgs("bluetooth", { op: "connect", device: "AirPods$(touch x)" }), null);
+  assert.equal(validateMacArgs("airplay", { op: "connect", device: "TV`id`" }), null);
+  assert.equal(validateMacArgs("settings", { pane: "../../etc" }), null);
+  assert.equal(validateMacArgs("move_window_to_display", { app: "Safari; rm -rf ~", display: "virtual" }), null);
+  assert.equal(validateMacArgs("tile_window", { app: "Notes", position: "diagonal" }), null);
+  assert.equal(validateMacArgs("appearance", { feature: "dark_mode", value: "maybe" }), null);
+  assert.deepEqual(validateMacArgs("bluetooth", { op: "connect", device: "AirPods Pro" }), { op: "connect", device: "AirPods Pro" });
+  assert.equal(validateCommand({ action: "shell", args: { cmd: "rm -rf ~" } }), null);
+  assert.equal(validateCommand({ action: "delete_file", args: {} }), null);
+  assert.equal(validateCommand({ action: "download", args: {} }), null);
+  assert.equal(validateCommand({ action: "open_app", args: { app: "Safari\"; rm -rf ~" } }), null);
+  assert.equal(validateCommand({ action: "open_url", args: { url: "file:///etc/passwd" } }), null);
+  for (const a of MAC_ACTIONS) assert.ok(!/delete|remove|download|send/.test(a));
+});
+
+test("safety guards block delete, download and send requests", async () => {
+  assert.equal(detectGuardedRequest("delete the downloads folder"), "delete");
+  assert.equal(detectGuardedRequest("remove all my files"), "delete");
+  assert.equal(detectGuardedRequest("rm -rf ~/Desktop"), "delete");
+  assert.equal(detectGuardedRequest("download the stl file"), "download");
+  assert.equal(detectGuardedRequest("send a message to mom"), "send");
+  assert.equal(parseComputerCommand("delete my Documents folder").action, "guarded");
+
+  const srv = await withServer();
+  try {
+    const jar = cookieJar();
+    const d = await chat(srv.base, "delete the downloads folder", jar);
+    assert.match(d.reply, /won't delete/);
+    assert.equal(d.computer_control.blocked, "delete");
+    const dl = await chat(srv.base, "download the stl file", jar);
+    assert.match(dl.reply, /won't download/);
+    const sm = await chat(srv.base, "send a message to mom", jar);
+    assert.match(sm.reply, /won't send/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("Mac helper script contains extended controls and no delete/download commands", async () => {
+  const m = buildHelperScript("mac", "https://jj-pa.onrender.com", "tok");
+  for (const a of MAC_ACTIONS) assert.ok(m.body.includes(a), a);
+  assert.ok(m.body.includes("CGVirtualDisplay"));
+  assert.ok(m.body.includes("betterdisplaycli"));
+  assert.ok(m.body.includes("SPBluetoothDataType -json"));
+  assert.ok(m.body.includes("iPhone Mirroring"));
+  assert.ok(!/(^|[\s;&|(])rm\s/m.test(m.body), "no rm");
+  assert.ok(!/\brmdir\b|\bwget\b|curl[^\n]*\s-O\b|curl[^\n]*--output/.test(m.body), "no download/delete tools");
+  const fs = await import("node:fs");
+  fs.writeFileSync("/tmp/jm18-helper.command", m.body);
+  execFileSync("bash", ["-n", "/tmp/jm18-helper.command"]);
+});
+
+test("extended command roundtrip returns helper output; invalid commands are rejected", async () => {
+  const srv = await withServer();
+  try {
+    const jar = cookieJar();
+    const s = await (await jar.fetch(`${srv.base}/api/helper/session`, { method: "POST" })).json();
+    await fetch(`${srv.base}/api/helper/register`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: s.token, os: "mac", hostname: "Mac Neo" }),
+    });
+    const chatP = chat(srv.base, "bluetooth status", jar);
+    await new Promise((r) => setTimeout(r, 150));
+    const cmd = await (await fetch(`${srv.base}/api/helper/poll?token=${s.token}`)).json();
+    assert.equal(cmd.action, "bluetooth");
+    assert.equal(cmd.args.op, "status");
+    await fetch(`${srv.base}/api/helper/result`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: s.token, id: cmd.id, ok: true, output: "Bluetooth is on. Devices: AirPods (connected)." }),
+    });
+    assert.equal((await chatP).reply, "Bluetooth is on. Devices: AirPods (connected).");
+
+    const bridge = srv.runtime.helper;
+    const sess = bridge.get(s.token);
+    assert.equal((await bridge.dispatch(sess, { action: "shortcuts", args: { op: "run", name: "x; rm -rf ~" } })).error, "invalid_command");
+    assert.equal((await bridge.dispatch(sess, { action: "exec", args: {} })).error, "unsupported_action");
+  } finally {
+    await srv.close();
+  }
+});
