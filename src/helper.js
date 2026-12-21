@@ -119,6 +119,9 @@ export function parseComputerCommand(message) {
   if (/^(?:open|launch|show)\s+(?:the\s+|my\s+)?(?:finder|file explorer|explorer)\s*[.!]?$/i.test(low)) {
     return { action: "open_finder", args: {} };
   }
+  if (/^(?:open|go to|launch|play|watch|pull up)\s+(?:the\s+)?you\s*tube(?:\.com)?\s*$/i.test(m)) {
+    return { action: "open_url", args: { url: "https://www.youtube.com/" } };
+  }
   if ((x = /^(?:open|go to|launch|visit|pull up|take me to)\s+(?:the\s+)?(?:website\s+)?((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?)\s*[.!]?$/i.exec(m))) {
     const url = sanitizeUrl(x[1]);
     if (url) return { action: "open_url", args: { url } };
@@ -354,14 +357,21 @@ cd "$HOME" 2>/dev/null
 xattr -d com.apple.quarantine "$0" >/dev/null 2>&1
 
 post() { curl -sS -m 15 -H 'Content-Type: application/json' -X POST --data "$2" "$SERVER$1"; }
-jsonesc() { /usr/bin/python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'; }
+jsonesc() {
+  local v="$1" bs='\\' dq='"'
+  v="\${v//"\$bs"/\$bs\$bs}"
+  v="\${v//"\$dq"/\$bs\$dq}"
+  v="\${v//$'\\n'/ }"
+  v="\${v//$'\\t'/ }"
+  printf '%s' "$v"
+}
 
 clear
 echo "=============================================="
 echo "  JJ-PA Computer Control Helper"
 echo "=============================================="
 echo "Connecting to $SERVER ..."
-REG=$(post /api/helper/register "{\\\"token\\\":\\\"$TOKEN\\\",\\\"os\\\":\\\"mac\\\",\\\"hostname\\\":$(printf '%s' "$HOST" | jsonesc)}")
+REG=$(post /api/helper/register "{\\\"token\\\":\\\"$TOKEN\\\",\\\"os\\\":\\\"mac\\\",\\\"hostname\\\":\\\"$(jsonesc "$HOST")\\\"}")
 if ! printf '%s' "$REG" | grep -q '"ok":true'; then
   echo "Could not connect. Open JJ-PA in your browser and click Download Helper again to get a fresh copy."
   read -r -p "Press Return to close." _
@@ -373,24 +383,32 @@ echo "Close it anytime to disconnect."
 echo ""
 osascript -e 'display notification "JJ-PA Computer Control Connected" with title "JJ-PA Helper"' >/dev/null 2>&1
 
-jget() { printf '%s' "$1" | /usr/bin/python3 -c 'import sys,json
-try:
-  d=json.load(sys.stdin)
-except Exception:
-  d={}
-k=sys.argv[1]
-if k=="args":
-  print(json.dumps(d.get("args") or {}))
-else:
-  v=d.get(k,"")
-  print("" if v is None else v)' "$2" 2>/dev/null; }
-aget() { printf '%s' "$1" | /usr/bin/python3 -c 'import sys,json
-try:
-  a=json.load(sys.stdin)
-except Exception:
-  a={}
-v=a.get(sys.argv[1],"")
-print("" if v is None else v)' "$2" 2>/dev/null; }
+# Fast pure-bash JSON field readers (no Python startup per command).
+json_unescape() {
+  local v="$1"
+  v="\${v//\\\\\"/\"}"
+  v="\${v//\\\\\\\\/\\\\}"
+  printf '%s' "$v"
+}
+jget() {
+  local body="$1" key="$2" re
+  if [ "$key" = "args" ]; then
+    re='"args":(\\{[^}]*\\})'
+    if [[ "$body" =~ $re ]]; then printf '%s' "\${BASH_REMATCH[1]}"; else printf '{}'; fi
+    return
+  fi
+  re="\\"$key\\":\\"([^\\"]*)\\""
+  if [[ "$body" =~ $re ]]; then json_unescape "\${BASH_REMATCH[1]}"; return; fi
+  re="\\"$key\\":([^,}]+)"
+  if [[ "$body" =~ $re ]]; then printf '%s' "\${BASH_REMATCH[1]}"; fi
+}
+aget() {
+  local body="$1" key="$2" re
+  re="\\"$key\\":\\"([^\\"]*)\\""
+  if [[ "$body" =~ $re ]]; then json_unescape "\${BASH_REMATCH[1]}"; return; fi
+  re="\\"$key\\":(true|false|-?[0-9]+)"
+  if [[ "$body" =~ $re ]]; then printf '%s' "\${BASH_REMATCH[1]}"; fi
+}
 
 # ---------- JJ-PA extended Mac controls (strictly allowlisted) ----------
 JJDIR="$HOME/.jj-pa-helper"
@@ -881,7 +899,7 @@ run_cmd() {
     *) run_extended "$action" "$args" || { ok=false; err="Unsupported action"; } ;;
   esac
   local okjson=false; $ok && okjson=true
-  post /api/helper/result "{\\\"token\\\":\\\"$TOKEN\\\",\\\"id\\\":\\\"$ID\\\",\\\"ok\\\":$okjson,\\\"output\\\":$(printf '%s' "$out" | jsonesc),\\\"error\\\":$(printf '%s' "$err" | jsonesc)}" >/dev/null
+  post /api/helper/result "{\\\"token\\\":\\\"$TOKEN\\\",\\\"id\\\":\\\"$ID\\\",\\\"ok\\\":$okjson,\\\"output\\\":$(jsonesc "$out"),\\\"error\\\":$(jsonesc "$err")}" >/dev/null
   if $ok; then echo "[$(date +%H:%M:%S)] $action done"; else echo "[$(date +%H:%M:%S)] $action failed: $err"; fi
 }
 

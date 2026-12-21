@@ -684,8 +684,10 @@
 
   function scheduleRecognitionRestart(rec) {
     if (!state.micOn || !state.recWanted || state.micBlocked || state.recognitionMuted) return;
+    if (state.session && (state.speaking || state.ttsPumping || state.ttsQueue.length)) return;
     setTimeout(() => {
-      if (!state.micOn || !state.recWanted || state.micBlocked) return;
+      if (!state.micOn || !state.recWanted || state.micBlocked || state.recognitionMuted) return;
+      if (state.session && (state.speaking || state.ttsPumping || state.ttsQueue.length)) return;
       try { rec.start(); } catch (e) {
         if (!/already started|invalidstate/i.test(String(e && e.message))) scheduleRecognitionRestart(rec);
       }
@@ -694,6 +696,7 @@
 
   function startRecognition() {
     if (!SR || state.recognitionMuted) return false;
+    if (state.session && (state.speaking || state.ttsPumping || state.ttsQueue.length)) return false;
     if (state.recognition) {
       state.recWanted = true;
       try {
@@ -711,6 +714,8 @@
     rec.lang = "en-US";
     rec.onresult = (ev) => {
       if (state.recognitionMuted) return;
+      // Echo fix: ignore anything heard while JJ is speaking/queued or during the post-speech cooldown.
+      if (state.session && (state.speaking || state.ttsPumping || state.ttsQueue.length)) return;
       setHearing(true);
       const talking = jjTalking();
       // Outside a call, JJ only speaks from an explicit click; ignore anything heard then (old behaviour).
@@ -783,7 +788,7 @@
     state.echoCooldownTimer = setTimeout(() => {
       state.recognitionMuted = false;
       if (state.micOn && state.recWanted && !state.micBlocked) startRecognition();
-    }, 420);
+    }, ECHO_COOLDOWN_MS);
   }
 
   function unmuteRecognitionNow() {
@@ -792,6 +797,11 @@
     if (state.micOn && state.recWanted && !state.micBlocked) startRecognition();
   }
 
+  const ECHO_COOLDOWN_MS = 650;
+  function inEchoWindow() {
+    return !!(state.recognitionMuted || state.speaking || state.ttsPumping || state.ttsQueue.length ||
+      (state.echoGuardUntil && performance.now() < state.echoGuardUntil));
+  }
   function jjTalking() { return !!(state.speaking || state.ttsPumping); }
   function spokenContext() {
     return (state.currentSpokenText || "") + " " + (performance.now() < state.spokenTailUntil ? state.spokenTail || "" : "");
@@ -799,11 +809,13 @@
   function noteSpoken(text) {
     if (state.currentSpokenText) state.spokenTail = state.currentSpokenText;
     state.currentSpokenText = text || "";
+    state.spokenHistory = ((state.spokenHistory || "") + " " + (text || "")).trim().split(/\s+/).slice(-80).join(" ");
   }
   function endSpoken() {
     state.spokenTail = ((state.spokenTail || "") + " " + (state.currentSpokenText || "")).trim();
     state.spokenTailUntil = performance.now() + 600;
     state.currentSpokenText = "";
+    state.echoGuardUntil = performance.now() + ECHO_COOLDOWN_MS + 1500;
   }
 
   // ---- v2.2 smart false-wake auto-end
@@ -866,6 +878,14 @@
     }, TURN_SILENCE_MS);
   }
 
+  // Drop transcripts that repeat what JJ just said (late recognition results arriving after playback).
+  function isRecentEcho(text) {
+    if (!JV || !JV.isEchoOfSpoken) return false;
+    const recent = performance.now() < (state.echoGuardUntil || 0) + 2500;
+    if (!recent && !inEchoWindow()) return false;
+    return JV.isEchoOfSpoken(text, (state.spokenHistory || "") + " " + spokenContext());
+  }
+
   function commitUtterance(text, opts = {}) {
     clearTimeout(state.silenceTimer);
     state.pendingUtter = "";
@@ -873,6 +893,7 @@
     if (!clean || alnumCount(clean) < 2) return;
     if (state.recognitionMuted) return;
     if (!state.session && (state.speaking || state.ttsPumping)) return;
+    if (state.session && isRecentEcho(clean)) { state.interim = ""; return; }
     if (opts.isFinal && state.earlySent && performance.now() - (state.earlySentAt || 0) < 4000) {
       // Already sent early by the 500 ms interim commit: skip the duplicate final (or keep only new words).
       const prev = state.earlySent;
@@ -985,9 +1006,7 @@
       const shelf = ctx.createBiquadFilter(); shelf.type = "lowshelf"; shelf.frequency.value = 180; shelf.gain.value = 2.0;
       const pres = ctx.createBiquadFilter(); pres.type = "peaking"; pres.frequency.value = 3100; pres.Q.value = 1.2; pres.gain.value = 2.8;
       node.connect(hp); hp.connect(shelf); shelf.connect(pres); pres.connect(ctx.destination);
-      const delay = ctx.createDelay(0.1); delay.delayTime.value = 0.011;
-      const wet = ctx.createGain(); wet.gain.value = 0.06;
-      pres.connect(delay); delay.connect(wet); wet.connect(ctx.destination);
+      // Echo fix: no parallel delayed copy. A delayed duplicate mixed with the dry voice sounded like an echo.
     } catch (e) { try { node.connect(ctx.destination); } catch (e2) {} }
   }
 
@@ -1334,9 +1353,13 @@
     if (!clean || !state.speak) return;
     if (!state.inCall && !explicit) return;
     const gen = state.speakGen;
+    const key = clean.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const lastJob = state.ttsQueue[state.ttsQueue.length - 1];
+    if (key && ((lastJob && lastJob.gen === gen && lastJob.key === key) ||
+        (!lastJob && state.ttsPumping && state.currentSpokenKey === key && state.currentSpokenGen === gen))) return;
     const preset = currentPreset();
     const streamUrl = ttsStreamUrl(clean, preset);
-    const job = { text: clean, streamUrl, gen, preset, explicit: !!explicit, audio: null };
+    const job = { text: clean, key, streamUrl, gen, preset, explicit: !!explicit, audio: null };
     // v2.2 parallel pre-fetch: start buffering this clip now so it is ready when its turn comes.
     job.audio = prefetchTts(streamUrl);
     state.ttsQueue.push(job);
@@ -1376,6 +1399,8 @@
         if (!job || job.gen !== gen) continue;
         if (!state.inCall && !job.explicit) continue;
         noteSpoken(job.text);
+        state.currentSpokenKey = job.key;
+        state.currentSpokenGen = gen;
         prefetchNext();   // sentence N+1 buffers while N plays
         const played = await playTtsStream(job, gen, job.explicit);
         if (!played && gen === state.speakGen) await browserSpeak(job.text, job.explicit);
@@ -1438,13 +1463,14 @@
         setSpeaking(true);
       };
       audio.onended = () => done(true);
-      audio.onerror = () => done(false);
+      audio.onerror = () => done(started ? true : false);
       state.speakResolve = () => done(true);
       if (!state.inCall && !explicit) {
         done(false);
         return;
       }
-      audio.play().catch(() => done(false));
+      try { audio.currentTime = 0; } catch (e) {}
+      audio.play().catch(() => done(started ? true : false));
     });
   }
 
@@ -1470,7 +1496,11 @@
         return;
       }
       speechSynthesis.speak(u);
-      setTimeout(done, 4000 + text.length * 110);
+      setTimeout(() => {
+        if (finished) return;
+        try { speechSynthesis.cancel(); } catch (e) {}
+        done();
+      }, 4000 + text.length * 110);
     });
   }
 
@@ -1502,6 +1532,7 @@
       r();
     }
     state.speaking = false;
+    state.echoGuardUntil = performance.now() + ECHO_COOLDOWN_MS + 1500;
     if (state.recognitionMuted) scheduleRecognitionUnmute();
     if (document.body.dataset.jjState === "speaking") updateOrbState();
   }
@@ -1607,10 +1638,9 @@
 
   function setSpeaking(on) {
     state.speaking = !!on;
-    if (state.session) {
-      // v2.2: during a call the mic stays on so Todd can interrupt JJ (echo filtered by classifyEcho + RMS gate).
-      if (state.recognitionMuted) unmuteRecognitionNow();
-    } else if (on) muteRecognition();
+    // Echo fix: while JJ speaks, speech recognition is aborted in every mode (including calls),
+    // so the mic can never hear JJ's own voice. Mic-level barge-in still works via the analyser.
+    if (on) muteRecognition();
     else if (state.recognitionMuted) scheduleRecognitionUnmute();
     updateOrbState();
   }

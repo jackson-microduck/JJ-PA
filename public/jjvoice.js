@@ -131,6 +131,19 @@
     return -1;
   }
 
+  /* True when a heard transcript is substantially JJ's own recently spoken words (echo). */
+  function isEchoOfSpoken(transcript, spoken) {
+    const w = words(transcript);
+    const sp = words(spoken);
+    if (!w.length || !sp.length) return false;
+    const t = w.join(" ");
+    const s = sp.join(" ");
+    if (t.length >= 4 && (" " + s + " ").includes(" " + t + " ")) return true;
+    const set = new Set(sp);
+    const overlap = w.filter((x) => set.has(x)).length / w.length;
+    return overlap >= 0.6;
+  }
+
   const api = {
     norm,
     cleanTranscript,
@@ -139,6 +152,7 @@
     isFalseWakeUtterance,
     isVisionTrigger,
     classifyEcho,
+    isEchoOfSpoken,
     stripEcho,
     nextChunkEnd,
   };
