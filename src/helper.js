@@ -170,7 +170,7 @@ export function describeAction(cmd, osName) {
 export const NOT_CONNECTED_REPLY =
   "I can control your computer once you connect the JJ-PA Helper—just click Download Helper at the top and open it once.";
 export const PHONE_NOT_CONNECTED_REPLY =
-  "I can control your Mac or Windows computer once the JJ-PA Helper is connected from that computer. Phones can't run the helper, so open JJ-PA on your laptop to connect it.";
+  "Your MacBook helper isn't connected right now — wake your Mac or open JJ-PA on your laptop to control it remotely.";
 
 export class HelperBridge {
   constructor(bus, options = {}) {
@@ -235,19 +235,47 @@ export class HelperBridge {
     return this.byToken.get(String(token || "")) || null;
   }
 
-  forSession(sid) {
-    return this.byToken.get(this.bySession.get(sid)) || null;
-  }
-
   emit(s) {
     const v = this.view(s);
     delete v.token;
     this.bus?.publish("helper_status", { helper_token: s.token, ...v });
   }
 
+  forSession(sid) {
+    return this.byToken.get(this.bySession.get(sid)) || null;
+  }
+
+  /** v2.3 remote control: this session's helper if connected, else the most recently active connected helper (prefer Mac). */
+  activeHelper(sid) {
+    const own = this.forSession(sid);
+    if (this.isConnected(own)) return own;
+    let best = null;
+    for (const s of this.byToken.values()) {
+      if (!this.isConnected(s)) continue;
+      if (!best) { best = s; continue; }
+      const sMac = s.os === "mac", bMac = best.os === "mac";
+      if ((sMac && !bMac) || (sMac === bMac && (s.lastSeen || 0) > (best.lastSeen || 0))) best = s;
+    }
+    return best || own;
+  }
+
+  activeForRemote(sid) { return this.activeHelper(sid); }
+
   register(token, osName, hostname) {
-    const s = this.get(token);
-    if (!s) return null;
+    let s = this.get(token);
+    if (!s) {
+      // Server restarted (e.g. Render cold start) and forgot in-memory tokens: let a previously paired helper re-register.
+      const t = String(token || "");
+      const pinned = process.env.JJ_PA_HELPER_TOKEN || "";
+      const okToken = pinned ? t === pinned : /^[A-Za-z0-9_-]{40,64}$/.test(t);
+      if (!okToken) return null;
+      s = {
+        token: t, sid: "restored:" + t.slice(0, 12), createdAt: this.now(), browserSeen: this.now(), lastSeen: 0,
+        registered: false, os: null, hostname: null, disconnectRequested: false,
+        queue: [], waiters: [], pending: new Map(), context: {}, restored: true,
+      };
+      this.byToken.set(t, s);
+    }
     s.registered = true;
     s.disconnectRequested = false;
     s.os = osName === "win" || osName === "windows" ? "win" : "mac";
@@ -362,6 +390,13 @@ function macScript(server, token) {
 # Close this Terminal window anytime to disconnect.
 SERVER='${server}'
 TOKEN='${token}'
+# Persistent pairing token: reuse the saved token (or JJ_PA_HELPER_TOKEN) so phone-to-Mac control survives restarts.
+JJTOKENDIR="$HOME/.jj-pa-helper"
+if [ -n "\${JJ_PA_HELPER_TOKEN:-}" ]; then TOKEN="$JJ_PA_HELPER_TOKEN"
+elif [ -s "$JJTOKENDIR/.token" ]; then
+  SAVED="$(tr -dc 'A-Za-z0-9_-' < "$JJTOKENDIR/.token")"
+  [ -n "$SAVED" ] && TOKEN="$SAVED"
+fi
 HOST="$(scutil --get ComputerName 2>/dev/null || hostname)"
 cd "$HOME" 2>/dev/null
 xattr -d com.apple.quarantine "$0" >/dev/null 2>&1
@@ -388,6 +423,7 @@ if ! printf '%s' "$REG" | grep -q '"ok":true'; then
   exit 1
 fi
 echo ""
+mkdir -p "$JJTOKENDIR" 2>/dev/null && { printf '%s' "$TOKEN" > "$JJTOKENDIR/.token"; chmod 600 "$JJTOKENDIR/.token"; } 2>/dev/null
 echo "JJ-PA Computer Control Connected! Keep this window open or minimize it."
 echo "Close it anytime to disconnect."
 echo ""
@@ -711,6 +747,140 @@ OSA
   esac
 }
 
+valid_phrase() { [[ -n "$1" && \${#1} -le 200 && "$1" != *[$'\\x60;&|<>$\\\\']* && "$1" != *$'\\n'* ]]; }
+
+# List nearby AirPlay receivers via Bonjour (dns-sd), falling back to display info.
+list_airplay_devices() {
+  local t1 t2 names=""
+  if command -v dns-sd >/dev/null 2>&1; then
+    t1="$(mktemp)"; t2="$(mktemp)"
+    dns-sd -B _airplay._tcp local. >"$t1" 2>/dev/null &
+    local p1=$!
+    dns-sd -B _raop._tcp local. >"$t2" 2>/dev/null &
+    local p2=$!
+    sleep 1.5
+    kill "$p1" "$p2" >/dev/null 2>&1
+    wait "$p1" "$p2" 2>/dev/null
+    names="$(cat "$t1" "$t2" 2>/dev/null | /usr/bin/python3 -c 'import sys,re
+seen=[];low=set()
+for line in sys.stdin:
+  m=re.match(r"^\\s*\\d+:\\d+:\\d+\\.\\d+\\s+(Add|Rmv)\\s+", line)
+  if not m or m.group(1)!="Add": continue
+  parts=re.split(r"\\s+", line.strip(), 6)
+  if len(parts)<7: continue
+  n=parts[6].strip()
+  n=re.sub(r"^[0-9A-Fa-f]{12}@", "", n)
+  n=n.replace("\\\\032"," ").strip()
+  if n and n.lower() not in low:
+    low.add(n.lower()); seen.append(n)
+print("|".join(seen))' 2>/dev/null)"
+    /bin/unlink "$t1" 2>/dev/null; /bin/unlink "$t2" 2>/dev/null
+  fi
+  if [ -z "$names" ]; then
+    names="$(system_profiler SPDisplaysDataType 2>/dev/null | /usr/bin/python3 -c 'import sys,re
+out=[]
+for line in sys.stdin:
+  m=re.match(r"^\\s{4,8}(.+):\\s*$", line)
+  if not m: continue
+  n=m.group(1).strip()
+  if re.search(r"built-in|retina|colou?r lcd|virtual|jj-pa", n, re.I): continue
+  if n not in out: out.append(n)
+print("|".join(out))' 2>/dev/null)"
+  fi
+  if [ -z "$names" ]; then
+    names="$(cc_list "Sound" 2>/dev/null)"
+  fi
+  printf '%s' "$names"
+}
+
+# Read the item names shown in a Control Center menu (best effort).
+cc_list() {
+  osa - "$1" <<'OSA'
+on run argv
+  set want to item 1 of argv
+  set out to ""
+  tell application "System Events"
+    tell process "ControlCenter"
+      repeat with mi in (menu bar items of menu bar 1)
+        try
+          if (description of mi as text) contains want then
+            click mi
+            delay 0.8
+            repeat with e in (entire contents of window 1)
+              try
+                set d to ""
+                try
+                  set d to (name of e as text)
+                end try
+                if d is "" or d is "missing value" then
+                  try
+                    set d to (description of e as text)
+                  end try
+                end if
+                if d is not "" and d is not "missing value" then set out to out & d & "|"
+              end try
+            end repeat
+            key code 53
+          end if
+        end try
+      end repeat
+    end tell
+  end tell
+  return out
+end run
+OSA
+}
+
+has_sas() { command -v SwitchAudioSource >/dev/null 2>&1 && SwitchAudioSource -a -t output >/dev/null 2>&1; }
+
+# Switch audio output to a named device. Returns 0 on success.
+audio_route_to() {
+  local dev="$1" match=""
+  if has_sas; then
+    match="$(SwitchAudioSource -a -t output 2>/dev/null | /usr/bin/python3 -c 'import sys
+want=sys.argv[1].lower()
+names=[l.strip() for l in sys.stdin if l.strip()]
+for n in names:
+  if n.lower()==want: print(n); break
+else:
+  for n in names:
+    if want in n.lower() or n.lower() in want: print(n); break' "$dev" 2>/dev/null)"
+    if [ -n "$match" ] && SwitchAudioSource -t output -s "$match" >/dev/null 2>&1; then return 0; fi
+  fi
+  [ "$(cc_click "Sound" "$dev")" = "ok" ] && return 0
+  return 1
+}
+
+# Switch audio output back to the MacBook built-in speakers. Returns 0 on success.
+audio_route_builtin() {
+  local match=""
+  if has_sas; then
+    match="$(SwitchAudioSource -a -t output 2>/dev/null | /usr/bin/python3 -c 'import sys,re
+names=[l.strip() for l in sys.stdin if l.strip()]
+for pat in (r"macbook.*speaker", r"macbook", r"built-?in", r"internal speakers", r"mac.*speaker"):
+  hit=[n for n in names if re.search(pat, n, re.I)]
+  if hit: print(hit[0]); break' 2>/dev/null)"
+    if [ -n "$match" ] && SwitchAudioSource -t output -s "$match" >/dev/null 2>&1; then return 0; fi
+  fi
+  local n
+  for n in "MacBook" "Built-in" "Internal Speakers"; do
+    [ "$(cc_click "Sound" "$n")" = "ok" ] && return 0
+  done
+  return 1
+}
+
+# Find a paired Bluetooth device address by (partial) name.
+bt_addr_for() {
+  command -v blueutil >/dev/null 2>&1 || return 0
+  blueutil --paired --format json 2>/dev/null | /usr/bin/python3 -c 'import sys,json
+want=sys.argv[1].lower()
+try: ds=json.load(sys.stdin)
+except Exception: ds=[]
+for d in ds:
+  n=str(d.get("name","")).lower()
+  if n and (want in n or n in want): print(d.get("address","")); break' "$1" 2>/dev/null
+}
+
 run_extended() {
   local action="$1" args="$2" op feature value app device name
   op="$(aget "$args" op)"; feature="$(aget "$args" feature)"; value="$(aget "$args" value)"
@@ -746,14 +916,44 @@ run_extended() {
           [ "$r" = "ok" ] || r="$(cc_click "Display" "$device")"
           if [ "$r" = "ok" ]; then out="Started AirPlay to $device."
           else open_pane displays; ok=false; err="I couldn't pick $device automatically, so I opened Displays settings where you can choose it under AirPlay Display."; fi ;;
+        list_devices)
+          local names; names="$(list_airplay_devices)"
+          if [ -n "$names" ]; then out="AirPlay devices on your Wi-Fi: $(printf '%s' "$names" | tr '|' ',' | sed 's/,/, /g; s/, $//')."
+          else out="I didn't find any AirPlay devices on your Wi-Fi right now."; fi ;;
         disconnect)
-          cc_click "Screen Mirroring" "" >/dev/null
-          open_pane displays; out="Opened Displays settings so AirPlay can be stopped; choose your Mac's display there if it is still mirroring." ;;
+          local stopped=false audio_back=false
+          [ "$(cc_click "Screen Mirroring" "Stop Mirroring")" = "ok" ] && stopped=true
+          audio_route_builtin && audio_back=true
+          if $stopped || $audio_back; then
+            out="Stopped AirPlay"
+            $stopped || out="AirPlay mirroring is already stopped"
+            if $audio_back; then out="$out and switched audio back to your MacBook speakers."; else out="$out."; fi
+          else
+            open_pane displays; out="Opened Displays settings so AirPlay can be stopped; choose your Mac's display there if it is still mirroring."
+          fi ;;
         audio)
           valid_name "$device" || { ok=false; err="Invalid audio device"; return; }
           local r; r="$(cc_click "Sound" "$device")"
           if [ "$r" = "ok" ]; then out="Switched AirPlay audio to $device."
           else open_pane sound; out="Opened Sound settings so you can choose $device."; fi ;;
+        announce)
+          valid_name "$device" || { ok=false; err="Invalid device name"; return; }
+          local phrase bt_used=false addr=""
+          phrase="$(aget "$args" text)"; [ -z "$phrase" ] && phrase="JJ here"
+          valid_phrase "$phrase" || { ok=false; err="Invalid phrase"; return; }
+          if ! audio_route_to "$device"; then
+            addr="$(bt_addr_for "$device")"
+            if [ -n "$addr" ] && [[ "$addr" =~ ^[0-9a-fA-F:-]+$ ]] && blueutil --connect "$addr" >/dev/null 2>&1; then
+              bt_used=true; sleep 0.8; audio_route_to "$device" || true
+            else
+              ok=false; err="I couldn't switch audio to $device."; return
+            fi
+          fi
+          sleep 0.6
+          say -v Daniel -r 185 -- "$phrase" >/dev/null 2>&1 || say -- "$phrase" >/dev/null 2>&1
+          audio_route_builtin || true
+          if $bt_used; then blueutil --disconnect "$addr" >/dev/null 2>&1 || true; audio_route_builtin || true; fi
+          out="Switched audio to $device, spoke \\"$phrase\\", and returned audio to MacBook Speakers." ;;
         *) ok=false; err="Unknown AirPlay action" ;;
       esac ;;
     bluetooth)
@@ -792,6 +992,24 @@ for d in json.load(sys.stdin):
             local r; r="$(cc_click "Bluetooth" "$device")"
             if [ "$r" = "ok" ]; then out="Clicked $device in the Bluetooth menu."; else open_pane bluetooth; out="Opened Bluetooth settings so you can $op $device."; fi
           fi ;;
+        announce)
+          valid_name "$device" || { ok=false; err="Invalid device name"; return; }
+          local phrase bt_used=false addr=""
+          phrase="$(aget "$args" text)"; [ -z "$phrase" ] && phrase="JJ here"
+          valid_phrase "$phrase" || { ok=false; err="Invalid phrase"; return; }
+          if ! audio_route_to "$device"; then
+            addr="$(bt_addr_for "$device")"
+            if [ -n "$addr" ] && [[ "$addr" =~ ^[0-9a-fA-F:-]+$ ]] && blueutil --connect "$addr" >/dev/null 2>&1; then
+              bt_used=true; sleep 0.8; audio_route_to "$device" || true
+            else
+              ok=false; err="I couldn't switch audio to $device."; return
+            fi
+          fi
+          sleep 0.6
+          say -v Daniel -r 185 -- "$phrase" >/dev/null 2>&1 || say -- "$phrase" >/dev/null 2>&1
+          audio_route_builtin || true
+          if $bt_used; then blueutil --disconnect "$addr" >/dev/null 2>&1 || true; audio_route_builtin || true; fi
+          out="Switched audio to $device, spoke \\"$phrase\\", and returned audio to MacBook Speakers." ;;
         open_settings) open_pane bluetooth; out="Opened Bluetooth settings." ;;
         *) ok=false; err="Unknown Bluetooth action" ;;
       esac ;;
@@ -1038,7 +1256,12 @@ while true; do
   RESP=$(curl -sS -m 40 -w '\\n%{http_code}' "$SERVER/api/helper/poll?token=$TOKEN" 2>/dev/null)
   CODE=$(printf '%s' "$RESP" | tail -n1)
   BODY=$(printf '%s' "$RESP" | sed '$d')
-  if [ "$CODE" = "404" ]; then echo "Disconnected (session expired)."; break; fi
+  if [ "$CODE" = "404" ]; then
+    # JJ-PA restarted and forgot this session: re-register the saved token and keep going.
+    REG=$(post /api/helper/register "{\"token\":\"$TOKEN\",\"os\":\"mac\",\"hostname\":\"$(jsonesc "$HOST")\"}")
+    if printf '%s' "$REG" | grep -q '"ok":true'; then FAILS=0; continue; fi
+    echo "Disconnected (session expired)."; break
+  fi
   if [ "$CODE" != "200" ]; then FAILS=$((FAILS+1)); [ $FAILS -gt 20 ] && { echo "Lost connection to JJ-PA."; break; }; sleep 2; continue; fi
   FAILS=0
   if printf '%s' "$BODY" | grep -q '"disconnect":true'; then echo "Disconnected from JJ-PA. You can close this window."; break; fi

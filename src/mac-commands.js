@@ -8,8 +8,8 @@ export const MAC_ACTIONS = [
 
 export const MAC_OPS = {
   virtual_display: ["status", "create", "destroy", "list_displays"],
-  airplay: ["status", "open_menu", "connect", "disconnect", "audio"],
-  bluetooth: ["status", "list_devices", "on", "off", "toggle", "connect", "disconnect", "open_settings"],
+  airplay: ["status", "open_menu", "list_devices", "connect", "disconnect", "audio", "announce"],
+  bluetooth: ["status", "list_devices", "on", "off", "toggle", "connect", "disconnect", "open_settings", "announce"],
   nearby_devices: ["open", "status", "guide"],
   iphone_mirroring: ["open", "status", "move_to_virtual_display", "slide_to_main", "close", "open_settings"],
   wifi: ["status", "on", "off", "list_networks", "connect", "ip_info", "open_settings"],
@@ -53,6 +53,53 @@ const RECIPIENT_RE = /^[\p{L}\p{N}+][\p{L}\p{N} ._+'’()@\-]{0,79}$/u;
 export function safeRecipient(raw) {
   const s = String(raw || "").trim().replace(/^(?:to|my)\s+/i, "").replace(/[.!?]+$/, "").trim();
   return s && RECIPIENT_RE.test(s) && !/[;`|&<>]|\$\(/.test(s) ? s : null;
+}
+
+export function safeSpokenText(raw) {
+  let s = String(raw == null ? "" : raw).replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  s = s.replace(/^["“']+|["”']+$/g, "").trim();
+  if (!s) return null;
+  if (s.length > 200) return null;
+  s = s.replace(/[\x60;|&<>$\\]/g, " ").replace(/\s+/g, " ").trim();
+  return s || null;
+}
+
+const RETURN_TAIL_RE = /(?:\s*,)?\s*(?:(?:and|then)\s+)?(?:come\s+back|go\s+back|switch\s+back|head\s+back|jump\s+back|return)(?:\s+(?:back\s+)?(?:to|onto)\s+(?:my\s+|the\s+)?(?:laptop|macbook|mac|computer|main\s+speakers?|speakers?))?\s*[.!?]*$/i;
+
+function cleanDeviceTail(raw) {
+  return String(raw || "")
+    .replace(RETURN_TAIL_RE, "")
+    .replace(/\s+(?:over|via|through|using|with)\s+(?:bluetooth|airplay|wi-?fi)$/i, "")
+    .replace(/(\btv)\s+speakers?$/i, "$1")
+    .replace(/[.!?,]+$/, "")
+    .trim();
+}
+
+/** Parse "say/announce <phrase> on <device> [and come back]" and "jump to <device>, say <phrase>, and come back". */
+export function parseAnnounceCommand(raw) {
+  const m = stripLead(raw).trim();
+  const low = m.toLowerCase();
+  if (!/\b(?:say|speak|announce|play)\b/.test(low)) return null;
+  const isBt = /\bbluetooth\b/.test(low);
+  const action = isBt ? "bluetooth" : "airplay";
+  let phrase = null, device = null, x;
+  const ret = "(?:\\s*,?\\s*(?:(?:and|then)\\s+)?(?:come\\s+back|go\\s+back|switch\\s+back|return)\\b.*)?";
+  if ((x = new RegExp("^(?:jump|switch|go|hop)\\s+(?:to|onto|on)\\s+(?:the\\s+|my\\s+)?(.+?)\\s*,\\s*(?:and\\s+)?(?:say|speak|announce|play)\\s+(.+?)" + ret + "$", "i").exec(m))) {
+    device = x[1]; phrase = x[2];
+  } else if ((x = new RegExp("^(?:say|speak|announce|play)\\s+(?:the\\s+phrase\\s+)?(.+?)\\s+(?:on|through|via|over|out\\s+of)\\s+(?:the\\s+|my\\s+)?(.+?)" + ret + "$", "i").exec(m))) {
+    phrase = x[1]; device = x[2];
+  } else if ((x = new RegExp("^announce\\s+(?:on|to|through)\\s+(?:the\\s+|my\\s+)?(.+?)" + ret + "$", "i").exec(m))) {
+    device = x[1]; phrase = "JJ here";
+  } else return null;
+  const targeted = /\b(?:speakers?|homepod|tv|airplay|bluetooth|apple\s*tv|soundbar)\b/.test(low) || RETURN_TAIL_RE.test(m) || /^announce\b/.test(low);
+  if (!targeted) return null;
+  phrase = String(phrase).replace(/\s*,?\s*(?:(?:and|then)\s+)?(?:come\s+back|go\s+back|switch\s+back|return)\b.*$/i, "").trim();
+  if (/^(?:it|that|this)$/i.test(phrase) || !phrase) phrase = "JJ here";
+  const text = safeSpokenText(phrase);
+  const dev = safeName(cleanDeviceTail(device));
+  if (!text || !dev) return null;
+  if (/^(?:laptop|macbook|mac|computer)$/i.test(dev)) return null;
+  return { action, args: { op: "announce", device: dev, text } };
 }
 
 const SSID_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._+'’()\-]{0,63}$/u;
@@ -250,6 +297,13 @@ export function parseMacCommand(message, ctx = null) {
     return cmd("virtual_display", { op: "status" });
   }
 
+  // AirPlay discovery
+  if (/\bairplay\b/.test(low) && /\b(?:list|find|discover|scan|search|what|which|show|available|nearby)\b/.test(low)
+      && !/\b(?:disconnect|connect to|mirror)\b/.test(low)
+      && (/\b(?:devices?|speakers?|tvs?|receivers?|homepods?)\b/.test(low) || /^(?:discover|find|scan)\s+(?:for\s+)?airplay$/.test(low))) {
+    return cmd("airplay", { op: "list_devices" });
+  }
+
   // AirPlay (including AirPlay audio)
   if (/\bairplay\b|\bscreen mirroring\b/.test(low)) {
     if (/\b(?:disconnect|stop|turn off|end)\b/.test(low)) return cmd("airplay", { op: "disconnect" });
@@ -402,6 +456,10 @@ export function parseChainedCommands(message, parseSingleBase, ctx = null) {
   const msgCmds = parseMessagesCommands(m, ctx);
   if (msgCmds) return msgCmds;
 
+  // 2b. Speak-and-return ("jump to Office HomePod, say JJ here, and come back") before comma/"and" splitting.
+  const ann = parseAnnounceCommand(m);
+  if (ann) return [ann];
+
   // 3. Try single-step virtual-open expansion ("open Notes on the invisible screen").
   const vSingle = expandVirtualOpen(m, parseSingleBase);
   if (vSingle) return vSingle;
@@ -486,8 +544,12 @@ export function validateMacArgs(action, args = {}) {
       if (!oneOf(MAC_OPS[action], op)) return null;
       const out = { op };
       if (a.device != null && a.device !== "") { const d = safeName(a.device); if (!d) return null; out.device = d; }
-      if (action === "airplay" && (op === "connect" || op === "audio") && !out.device) return null;
-      if (action === "bluetooth" && (op === "connect" || op === "disconnect") && !out.device) return null;
+      if (action === "airplay" && (op === "connect" || op === "audio" || op === "announce") && !out.device) return null;
+      if (action === "bluetooth" && (op === "connect" || op === "disconnect" || op === "announce") && !out.device) return null;
+      if ((action === "airplay" || action === "bluetooth") && op === "announce") {
+        if (a.text == null || a.text === "") out.text = "JJ here";
+        else { const t = safeSpokenText(a.text); if (!t) return null; out.text = t; }
+      }
       if (a.name != null && a.name !== "") { const n = safeName(a.name); if (!n) return null; out.name = n; }
       if ((action === "shortcuts" && op === "run") || (action === "focus" && op === "run_shortcut")) { if (!out.name) return null; }
       if (action === "wifi" && op === "connect") {

@@ -59,6 +59,56 @@ def remove_virtual_display():
             w["displayId"] = 1
             w["x"] = 40
 
+def audio_outputs(st):
+    outs = ["MacBook Neo Speakers"]
+    outs += list(st["airplay"].get("availableSpeakers", []))
+    outs += list(st["airplay"].get("availableTVs", []))
+    outs += [d["name"] for d in st["bluetooth"]["devices"] if d.get("connected") and "speaker" in d["name"].lower() or (d.get("connected") and "airpods" in d["name"].lower())]
+    return outs
+
+if CMD == "dns-sd":
+    if not st.get("hasDnsSd", True):
+        save(st); sys.exit(127)
+    svc = ARGS[2] if len(ARGS) >= 3 else ""
+    print("Browsing for " + svc + ".local.")
+    print("DATE: ---Mon 21 Dec 2026---")
+    print("Timestamp     A/R    Flags  if Domain               Service Type         Instance Name")
+    ap = st["airplay"]
+    if "_raop" in svc:
+        names = ["A1B2C3D4E5F6@" + n for n in ap.get("availableSpeakers", [])]
+    else:
+        names = list(ap.get("availableTVs", [])) + list(ap.get("availableSpeakers", []))
+    for i, n in enumerate(names):
+        print("15:26:0" + str(i) + ".123  Add        3   4 local.               " + svc + "       " + n)
+    save(st)
+    fcntl.flock(_lock_fd, fcntl.LOCK_UN)
+    time.sleep(30)
+    sys.exit(0)
+
+if CMD == "SwitchAudioSource":
+    if not st.get("hasSwitchAudioSource", False):
+        save(st); sys.exit(127)
+    outs = audio_outputs(st)
+    if "-a" in ARGS:
+        print("\n".join(outs))
+    elif "-s" in ARGS:
+        want = ARGS[ARGS.index("-s") + 1]
+        if want in outs:
+            st["airplay"]["audioDevice"] = want
+        else:
+            save(st); sys.exit(1)
+    elif "-c" in ARGS:
+        print(st["airplay"]["audioDevice"])
+    save(st); sys.exit(0)
+
+if CMD == "say":
+    voice = ARGS[ARGS.index("-v") + 1] if "-v" in ARGS else None
+    if voice and voice not in ("Daniel",):
+        save(st); sys.exit(1)
+    phrase = ARGS[-1] if ARGS else ""
+    st.setdefault("spoken", []).append({"text": phrase, "voice": voice, "device": st["airplay"]["audioDevice"]})
+    save(st); sys.exit(0)
+
 if CMD == "scutil":
     print(st["hostname"])
     save(st); sys.exit(0)
@@ -403,10 +453,20 @@ if CMD == "osascript":
             set_front(app)
         print("ok"); save(st); sys.exit(0)
 
+    if 'tell process "ControlCenter"' in script and len(argv) == 1 and 'set out to out & d' in script:
+        print("|".join(audio_outputs(st)) + "|"); save(st); sys.exit(0)
+
     if 'tell process "ControlCenter"' in script and len(argv) >= 2:
         if not st.get("accessibilityAllowed", True): print("nomenu"); save(st); sys.exit(0)
         want, sub = argv[0], argv[1]
         if want in ("Screen Mirroring", "Display"):
+            if sub == "Stop Mirroring":
+                if not st["airplay"]["connectedTo"]:
+                    print("notfound"); save(st); sys.exit(0)
+                st["airplay"]["connectedTo"] = None
+                st["airplay"]["mode"] = None
+                st["airplay"]["sourceDisplayId"] = None
+                print("ok"); save(st); sys.exit(0)
             if not sub:
                 st["airplay"]["connectedTo"] = None
                 st["airplay"]["mode"] = None
@@ -422,7 +482,11 @@ if CMD == "osascript":
             print("nomenu"); save(st); sys.exit(0)
         if want == "Sound":
             if sub:
-                st["airplay"]["audioDevice"] = sub
+                outs = audio_outputs(st)
+                match = next((o for o in outs if o.lower() == sub.lower()), None) or next((o for o in outs if sub.lower() in o.lower()), None)
+                if not match:
+                    print("notfound"); save(st); sys.exit(0)
+                st["airplay"]["audioDevice"] = match
                 print("ok"); save(st); sys.exit(0)
             print("nomenu"); save(st); sys.exit(0)
 

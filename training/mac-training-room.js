@@ -32,7 +32,8 @@ export function defaultMacState(overrides = {}) {
       connectedTo: null,
       mode: null,
       sourceDisplayId: null,
-      audioDevice: "Mac Neo Speakers",
+      audioDevice: "MacBook Neo Speakers",
+      availableSpeakers: ["Living Room HomePod", "Kitchen Speaker", "Office HomePod"],
     },
     wifi: {
       device: "en0",
@@ -79,7 +80,7 @@ export function defaultMacState(overrides = {}) {
 const SHIM_CMDS = [
   "osascript", "open", "networksetup", "system_profiler", "pmset", "shortcuts",
   "blueutil", "betterdisplaycli", "swiftc", "caffeinate", "screencapture",
-  "pbcopy", "scutil", "sw_vers", "pgrep", "ipconfig", "airport", "memory_pressure", "xattr",
+  "pbcopy", "scutil", "dns-sd", "SwitchAudioSource", "say", "sw_vers", "pgrep", "ipconfig", "airport", "memory_pressure", "xattr",
 ];
 
 export function createMacTrainingRoom(overrides = {}) {

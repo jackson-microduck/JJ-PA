@@ -390,7 +390,7 @@ export async function createApp(options = {}) {
     });
     try {
       for await (const ev of runtime.jj.respond(message, req.body?.conversation_id, req.body?.source || "text", {
-          helperSession: helper.forSession(req.sessionID),
+          helperSession: helper.activeHelper(req.sessionID),
           device: req.body?.device === "phone" ? "phone" : "desktop",
         })) {
         if (aborted) break;

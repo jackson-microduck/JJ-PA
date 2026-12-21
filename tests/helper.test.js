@@ -138,7 +138,7 @@ test("JJ chat routing when helper is disconnected", async () => {
     assert.doesNotMatch(d.reply, /can't|cannot|error/i);
     const ph = await chat(srv.base, "open Spotify", jar, "phone");
     assert.equal(ph.helper_prompt, false);
-    assert.match(ph.reply, /JJ-PA Helper/);
+    assert.equal(ph.reply, "Your MacBook helper isn't connected right now — wake your Mac or open JJ-PA on your laptop to control it remotely.");
   } finally {
     await srv.close();
   }
