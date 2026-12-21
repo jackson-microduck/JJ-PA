@@ -710,7 +710,7 @@
     const rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.maxAlternatives = 3;
+    rec.maxAlternatives = 5;
     rec.lang = "en-US";
     rec.onresult = (ev) => {
       if (state.recognitionMuted) return;
@@ -723,8 +723,13 @@
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const res = ev.results[i];
         const alts = [];
-        for (let k = 0; k < res.length; k++) alts.push(String(res[k].transcript || "").trim());
-        let text = cleanT(alts[0] || "");
+        const altObjs = [];
+        for (let k = 0; k < res.length; k++) {
+          const t = String(res[k].transcript || "").trim();
+          alts.push(t);
+          altObjs.push({ transcript: t, confidence: typeof res[k].confidence === "number" ? res[k].confidence : 0 });
+        }
+        let text = (JV && JV.pickBestAlternative) ? JV.pickBestAlternative(altObjs) : cleanT(alts[0] || "");
         if (!text || alnumCount(text) < 2) continue;
         if (!state.session) {
           // v2.2: wake word fires on interim results too, checking every alternative.
@@ -998,15 +1003,17 @@
     return Math.sqrt(sum / data.length);
   }
 
-  // v2.2 J.A.R.V.I.S. Acoustic Polish (Web Audio, zero added latency). Kepler plays clean and natural.
+  // v2.1+ Studio J.A.R.V.I.S. Acoustic Polish (single-path Web Audio, zero DelayNode / zero echo). Kepler plays clean and natural.
   function connectWithPolish(ctx, node) {
     if (!state.jarvisPolish || currentPreset() === "kepler") { node.connect(ctx.destination); return; }
     try {
       const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 85;
-      const shelf = ctx.createBiquadFilter(); shelf.type = "lowshelf"; shelf.frequency.value = 180; shelf.gain.value = 2.0;
-      const pres = ctx.createBiquadFilter(); pres.type = "peaking"; pres.frequency.value = 3100; pres.Q.value = 1.2; pres.gain.value = 2.8;
-      node.connect(hp); hp.connect(shelf); shelf.connect(pres); pres.connect(ctx.destination);
-      // Echo fix: no parallel delayed copy. A delayed duplicate mixed with the dry voice sounded like an echo.
+      const shelf = ctx.createBiquadFilter(); shelf.type = "lowshelf"; shelf.frequency.value = 190; shelf.gain.value = 2.6;
+      const pres = ctx.createBiquadFilter(); pres.type = "peaking"; pres.frequency.value = 3100; pres.Q.value = 1.2; pres.gain.value = 3.2;
+      const air = ctx.createBiquadFilter(); air.type = "highshelf"; air.frequency.value = 8000; air.gain.value = 1.8;
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -18; comp.knee.value = 12; comp.ratio.value = 3; comp.attack.value = 0.004; comp.release.value = 0.14;
+      node.connect(hp); hp.connect(shelf); shelf.connect(pres); pres.connect(air); air.connect(comp); comp.connect(ctx.destination);
     } catch (e) { try { node.connect(ctx.destination); } catch (e2) {} }
   }
 

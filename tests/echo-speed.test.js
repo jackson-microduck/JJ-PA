@@ -14,7 +14,7 @@ const app = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8"
 test("acoustic polish has no parallel delayed copy (no doubled voice)", () => {
   const polish = app.slice(app.indexOf("function connectWithPolish"), app.indexOf("const routedAudio"));
   assert.doesNotMatch(polish, /createDelay|Convolver/);
-  assert.match(polish, /pres\.connect\(ctx\.destination\)/);
+  assert.match(polish, /(?:pres|comp)\.connect\(ctx\.destination\)/);
 });
 
 test("recognition is aborted while JJ speaks, even during calls, with a cooldown", () => {

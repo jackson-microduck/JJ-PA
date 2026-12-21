@@ -13,6 +13,8 @@ export const VOICE_PRESETS = {
   kepler: { id: "kepler", label: "Kepler", voice: "en-US-AndrewMultilingualNeural", rate: "+0%", pitch: "-1Hz", lang: "en-US", polish: false },
 };
 export const DEFAULT_PRESET = "jarvis";
+export const JARVIS_FALLBACKS = ["en-GB-RyanNeural", "en-GB-ThomasNeural"];
+export const KEPLER_FALLBACKS = ["en-US-GuyNeural", "en-US-AndrewNeural"];
 
 export const NEURAL_VOICES = [
   { id: "en-GB-RyanNeural", preset: "jarvis", label: "J.A.R.V.I.S.", lang: "en-GB", gender: "male" },
@@ -114,7 +116,7 @@ export function createTts(options = {}) {
   const clients = new Map();
   const queues = new Map();
   const cache = new Map();
-  const CACHE_MAX = 60;
+  const CACHE_MAX = 96;
 
   function withTimeout(promise, ms, label) {
     let timer;
@@ -189,9 +191,7 @@ export function createTts(options = {}) {
     }
   }
 
-  // Kepler fallbacks: same speaker family first, then reliable US male neural voices.
-  const KEPLER_FALLBACKS = ["en-US-GuyNeural", "en-US-AndrewNeural"];
-  const JARVIS_FALLBACKS = ["en-GB-RyanNeural", "en-GB-ThomasNeural"];
+  // Fallbacks exported at module top: J.A.R.V.I.S. stays strictly British (en-GB-*).
 
   function hedge(promise, ms) {
     return new Promise((resolve) => {
@@ -202,19 +202,18 @@ export function createTts(options = {}) {
 
   async function openStream(text, voice = DEFAULT_NEURAL_VOICE, preset = null) {
     const { clean, chosen, rate, pitch, preset: presetId } = prepare(text, voice, preset);
+    const key = cacheKey(clean, presetId);
+    if (options.enableCache !== false && cache.has(key)) {
+      const hit = cache.get(key);
+      cache.delete(key); cache.set(key, hit); // refresh LRU recency
+      return { stream: bufferStream(hit.audio), voice: hit.voice, mime: hit.mime || "audio/mpeg", cached: true, close() {} };
+    }
     if (typeof options.synthesizeImpl === "function") {
       const spoken = await options.synthesizeImpl(clean, chosen, { rate, pitch });
-      return {
-        stream: bufferStream(spoken.audio),
-        voice: spoken.voice || chosen,
-        mime: spoken.mime || "audio/mpeg",
-        close() {},
-      };
-    }
-    const key = cacheKey(clean, presetId);
-    if (cache.has(key)) {
-      const hit = cache.get(key);
-      return { stream: bufferStream(hit.audio), voice: hit.voice, mime: "audio/mpeg", close() {} };
+      const v = spoken.voice || chosen;
+      const mime = spoken.mime || "audio/mpeg";
+      if (options.enableCache !== false) remember(key, { audio: spoken.audio, voice: v, mime });
+      return { stream: bufferStream(spoken.audio), voice: v, mime, cached: false, close() {} };
     }
     const done = (audio, v) => {
       remember(key, { audio, voice: v });
@@ -244,11 +243,12 @@ export function createTts(options = {}) {
       throw new Error("Neural TTS failed");
     }
     const primary = attempt(clean, chosen, primaryProsody);
-    let audio = await hedge(primary, isKepler ? 3000 : 6000);
+    let audio = await hedge(primary, isKepler ? 2800 : 3500);
     if (audio) return done(audio, chosen);
 
     for (const fb of fallbacks) {
-      const fp = attempt(clean, fb, { rate, pitch: fb === chosen ? pitch : "+0Hz" });
+      const fbPitch = fb === chosen ? pitch : (fb === "en-GB-ThomasNeural" ? "-4Hz" : "+0Hz");
+      const fp = attempt(clean, fb, { rate, pitch: fbPitch });
       audio = await hedge(fp, 5000);
       if (audio) return done(audio, fb);
       // the preferred voice may still finish while the fallback ran

@@ -13,6 +13,55 @@ export const YES = /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please do|do it|go a
 export const NO = /^\s*(?:no|nope|nah|no thanks|no thank you|keep it new|new chat|keep it separate|don't|do not|negative|keep it as a new chat)(?:\s*,?\s*(?:please|sir|jj|thanks))?\s*[.!]*\s*$/i;
 const REMEMBER = /\b(?:remember (?:that|this)?|don't forget (?:that)?|note that)\s*[:,]?\s*(.+)/i;
 
+
+/** Instant local fast-path (<50ms, zero LLM wait) for ultra-common quick asks. */
+export function localFastReply(message, now = new Date()) {
+  const low = String(message || "").trim().toLowerCase()
+    .replace(/^(?:hey |ok |okay )?(?:jj|jarvis)[,:]?\s*/i, "")
+    .replace(/^(?:please|can you tell me|tell me)\s+/i, "")
+    .replace(/[?!.]+$/, "").trim();
+  if (/^(?:who am i|what(?:'s| is) my name|do you know (?:who i am|my name))$/.test(low)) {
+    return "You're Todd Carpenter.";
+  }
+  if (/^(?:what(?:'s| is) the time|what time is it|current time|time right now)$/.test(low)) {
+    const t = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit", hour12: true }).format(now);
+    return `It's ${t} Pacific.`;
+  }
+  if (/^(?:what(?:'s| is) today(?:'s)? date|what date is it|what day is it(?: today)?|today(?:'s)? date)$/.test(low)) {
+    const d = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(now);
+    return `Today is ${d}.`;
+  }
+  return null;
+}
+
+function updateHelperContext(hs, step) {
+  if (!hs || !step) return;
+  if (!hs.context) hs.context = {};
+  const c = hs.context;
+  const a = step.args || {};
+  c.lastAction = step.action;
+  if (step.action === "open_app" && a.app) c.lastApp = a.app;
+  else if (step.action === "open_url") c.lastApp = "Safari";
+  else if ((step.action === "move_window_to_display" || step.action === "slide_window_to_main" || step.action === "tile_window") && a.app) {
+    c.lastApp = a.app;
+    if (a.display) c.lastDisplay = a.display;
+  } else if (step.action === "messages") {
+    if (a.op === "draft" && a.to) c.lastDraftTo = a.to;
+    if (a.op === "send") c.lastDraftTo = null;
+  } else if (step.action === "bluetooth") {
+    c.lastToggle = "bluetooth";
+    if (a.device) c.lastBluetoothDevice = a.device;
+  } else if (step.action === "wifi") {
+    c.lastToggle = "wifi";
+  } else if (step.action === "airplay") {
+    if (a.device) c.lastAirPlayDevice = a.device;
+  } else if (step.action === "appearance" && a.feature === "dark_mode") {
+    c.lastToggle = "dark_mode";
+  } else if (step.action === "virtual_display") {
+    c.lastToggle = "virtual_display";
+  }
+}
+
 export class JJ {
   constructor(memory, bus, status, queue, finder, fixie, ai, webSearch = null, options = {}) {
     this.memory = memory;
@@ -153,8 +202,18 @@ export class JJ {
         await this.memory.addNote(remembered[1].trim().replace(/\.$/, ""), cid);
       }
 
-      // Computer control via the JJ-PA Helper connected to this browser session (supports multi-step chains).
-      const compCmds = parseComputerCommands(message);
+      // Instant local fast-path (<50ms, zero LLM wait) for time, date, and owner identity.
+      const quickReply = localFastReply(message);
+      if (quickReply) {
+        await this.memory.addMessage(cid, "assistant", quickReply, source, { offline: false });
+        this.bus.publish("conversations_changed", {});
+        yield { type: "token", text: quickReply };
+        yield { type: "done", conversation_id: cid, reply: quickReply, offline: false, sources: [], fast_path: true };
+        return;
+      }
+
+      // Computer control via the JJ-PA Helper connected to this browser session (supports multi-step chains + multi-turn context).
+      const compCmds = parseComputerCommands(message, ctx.helperSession?.context || null);
       if (compCmds.length) {
         const hs = ctx.helperSession;
         const bridge = this.helperBridge;
@@ -173,6 +232,7 @@ export class JJ {
           for (const step of compCmds) {
             const result = await bridge.dispatch(hs, step, 10000);
             if (result.ok) {
+              updateHelperContext(hs, step);
               let stepReply = describeAction(step, hs.os);
               if (isOutputAction(step.action)) stepReply = result.output ? String(result.output).trim() : describeMacAction(step);
               else if (step.action === "list_apps") stepReply = result.output ? `Open apps on your ${dev}: ${result.output}.` : `I couldn't see any open apps on your ${dev}.`;
@@ -205,7 +265,7 @@ export class JJ {
       // Cap web lookup so a slow search never delays the first reply token.
       const sources = await Promise.race([
         this.lookupWeb(cid, message),
-        new Promise((resolve) => setTimeout(() => resolve([]), 1800)),
+        new Promise((resolve) => setTimeout(() => resolve([]), 1100)),
       ]);
 
       const conv = this.memory.getConversation(cid) || conv0;

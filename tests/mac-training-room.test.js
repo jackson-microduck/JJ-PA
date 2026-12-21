@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { parseComputerCommands, validateCommand, detectGuardedRequest } from "../src/helper.js";
 import { runTrainingRound } from "../training/run-training.mjs";
 import { runVoicePhrasingSuite, runAdversarialSecuritySuite, runWave2StatefulSuite } from "../training/wave2-mastery.mjs";
+import { runJarvisVoiceAudit, runSpeedBenchmarks, runWave3ConversationalSuite } from "../training/wave3-conversational.mjs";
+import { runVoiceRecognitionSuite } from "../training/wave3-voice-recognition.mjs";
 
 test("Messages parser: draft vs explicit draft+send vs vague unasked send", () => {
   // Draft only — never sends
@@ -104,4 +106,29 @@ test("Wave 2: full 28+ capability stateful mastery, all 15 Settings panes, chaos
   assert.equal(res.failed.length, 0, "Failed stateful tests: " + res.failed.map((f) => f.name + ": " + f.error).join("; "));
   assert.equal(res.passed, res.total);
   assert.ok(res.latency.avgMs < 500, "unexpectedly slow avg latency: " + res.latency.avgMs);
+});
+
+test("Wave 3: v2.1 J.A.R.V.I.S. Studio voice lock-in (zero echo, British-only fallback, 5-stage polish)", () => {
+  const res = runJarvisVoiceAudit();
+  assert.equal(res.failed.length, 0, "Failed voice audit: " + res.failed.map((f) => f.name + ": " + f.error).join("; "));
+  assert.equal(res.passed, res.total);
+});
+
+test("Wave 3: TTS LRU cache (<10ms) & hedged two-host AI racing benchmarks", async () => {
+  const res = await runSpeedBenchmarks();
+  assert.equal(res.failed.length, 0, "Failed speed benchmarks: " + res.failed.map((f) => f.name + ": " + f.error).join("; "));
+  assert.equal(res.passed, res.total);
+});
+
+test("Wave 3: 85-transcript voice recognition mastery, preservation guards & alternative scoring", () => {
+  const res = runVoiceRecognitionSuite();
+  assert.equal(res.failed.length, 0, "Failed voice recognition: " + res.failed.map((f) => f.name + ": " + f.error).join("; "));
+  assert.equal(res.passed, res.total);
+  assert.ok(res.total >= 85);
+});
+
+test("Wave 3: multi-turn stateful conversational Mac flows & <50ms local fast-path", async () => {
+  const res = await runWave3ConversationalSuite();
+  assert.equal(res.failed.length, 0, "Failed multi-turn flows: " + res.failed.map((f) => f.name + ": " + f.error).join("; "));
+  assert.equal(res.passed, res.total);
 });

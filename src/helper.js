@@ -71,14 +71,14 @@ function cleanText(raw, max = 500) {
   return String(raw || "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").slice(0, max);
 }
 
-function parseSingleCommand(message) {
+function parseSingleCommand(message, ctx = null) {
   const m = stripLead(message);
   const low = m.toLowerCase();
   let x;
 
   const guarded = detectGuardedRequest(m);
   if (guarded) return { action: "guarded", args: { kind: guarded } };
-  const macCmd = parseMacCommand(m);
+  const macCmd = parseMacCommand(m, ctx);
   if (macCmd) return macCmd;
 
   if ((x = /^(?:copy|put)\s+["“]?(.+?)["”]?\s+(?:to|in|into|on)\s+(?:the |my )?clipboard\b/i.exec(m))) {
@@ -136,8 +136,8 @@ function parseSingleCommand(message) {
 }
 
 /** Parse a user message into one or more ordered, allowlisted computer actions. */
-export function parseComputerCommands(message) {
-  return parseChainedCommands(message, parseSingleCommand);
+export function parseComputerCommands(message, ctx = null) {
+  return parseChainedCommands(message, parseSingleCommand, ctx);
 }
 
 /** Parse a user message into a single structured, allowlisted computer action, or null. */
@@ -222,7 +222,7 @@ export class HelperBridge {
         token: crypto.randomBytes(32).toString("base64url"),
         sid, createdAt: this.now(), browserSeen: this.now(), lastSeen: 0,
         registered: false, os: null, hostname: null, disconnectRequested: false,
-        queue: [], waiters: [], pending: new Map(),
+        queue: [], waiters: [], pending: new Map(), context: {},
       };
       this.byToken.set(s.token, s);
       this.bySession.set(sid, s.token);
@@ -253,6 +253,7 @@ export class HelperBridge {
     s.os = osName === "win" || osName === "windows" ? "win" : "mac";
     s.hostname = cleanText(hostname, 80) || null;
     s.lastSeen = this.now();
+    this.wakeAll(s); // flush any stale poll waiters from a previous helper process
     this.emit(s);
     return s;
   }

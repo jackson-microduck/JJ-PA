@@ -31,8 +31,9 @@ export const FREE_BACKENDS = [
 ];
 
 const COOLDOWN_MS = 20_000;
-const FIRST_TOKEN_TIMEOUT_MS = 7_000;
-const TOTAL_TIMEOUT_MS = 60_000;
+export const FIRST_TOKEN_TIMEOUT_MS = 4_500;
+export const HEDGE_DELAY_MS = 900;
+const TOTAL_TIMEOUT_MS = 45_000;
 
 function looksBroken(text) {
   const t = String(text || "").trim();
@@ -241,8 +242,46 @@ export class FreeAIProvider {
   async *chatStream(messages, opts = {}) {
     const errors = [];
     const skipHosts = new Set();
-    const deadline = Date.now() + 22_000;
-    for (const b of this.ordered()) {
+    const deadline = Date.now() + 18_000;
+    const list = this.ordered();
+    const tried = new Set();
+    // Fast hedged race between the top two independent hosts (cuts tail TTFT dramatically).
+    if (list.length >= 2 && opts.hedge !== false) {
+      const first = list[0];
+      const second = list.find((x) => x.host && x.host !== first.host);
+      if (second) {
+        tried.add(first.id);
+        try {
+          const { winner, firstValue } = await raceFirstToken(first, second, messages, this.fetch, { ...this.backendOpts, ...opts });
+          tried.add(winner.b.id);
+          let collected = firstValue;
+          yield firstValue;
+          for await (const piece of winner.it) {
+            collected += piece;
+            yield piece;
+          }
+          if (!looksBroken(collected)) {
+            this.lastGood = winner.b.id;
+            this.cooldown.delete(winner.b.id);
+            return;
+          }
+        } catch (err) {
+          if (err?.multi) {
+            for (const x of err.multi) {
+              tried.add(x.b.id);
+              errors.push(String(x.e.message || x.e));
+              this.markFailure(x.b, x.e);
+              if (x.b.host && (x.e?.status === 429 || x.e?.status >= 500)) skipHosts.add(x.b.host);
+            }
+          } else {
+            errors.push(String(err.message || err));
+            this.markFailure(first, err);
+          }
+        }
+      }
+    }
+    for (const b of list) {
+      if (tried.has(b.id)) continue;
       if (b.host && skipHosts.has(b.host)) continue;
       if (Date.now() > deadline && errors.length) break;
       let started = false;

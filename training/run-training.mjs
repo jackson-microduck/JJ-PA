@@ -41,7 +41,7 @@ export async function runTrainingRound(options = {}) {
     proc.stderr.on("data", (d) => { log += d.toString(); });
     for (let i = 0; i < 40; i++) {
       const st = await (await jar.fetch(srv.base + "/api/helper/status")).json();
-      if (st.connected) return { proc, getLog: () => log };
+      if (st.connected && log.includes("Connected")) return { proc, getLog: () => log };
       await new Promise((r) => setTimeout(r, 100));
     }
     throw new Error("Helper did not connect: " + log);

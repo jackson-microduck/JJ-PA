@@ -106,7 +106,7 @@ const VIRT_RE = /(?:virtual|fake|hidden|invisible)\s+(?:display|screen)/i;
 
 export function stripLead(message) {
   let s = String(message || "").trim();
-  const leadRe = /^(?:(?:uh|um|erm|er|like|yo|so|well)[,\s]+|(?:hey|ok|okay)\s+(?:jj|jarvis)[,:]?\s*|(?:jj|jarvis)[,:]\s*|(?:please|can you|could you|would you|go ahead and|just)\s+)/i;
+  const leadRe = /^(?:(?:uh|um|erm|er|like|yo|so|well)[,\s]+|(?:hey|ok|okay)\s+(?:jj|jarvis)[,:]?\s*|(?:jj|jarvis)[,:]\s*|(?:please|can you|could you|would you|go ahead and|just|now)\s+)/i;
   for (let i = 0; i < 8; i++) {
     const next = s.replace(leadRe, "").trim();
     if (next === s) break;
@@ -122,10 +122,25 @@ export function stripLead(message) {
 }
 
 /** Parse a Messages draft / explicit send command (may return 1 or 2 commands). */
-export function parseMessagesCommands(raw) {
+export function parseMessagesCommands(raw, ctx = null) {
   const m = stripLead(raw);
   const low = m.toLowerCase().replace(/[.!?]+$/, "");
   let x;
+
+  // Multi-turn draft revision: "actually change it to ...", "change the message to ...", "make it say ..."
+  if (ctx?.lastDraftTo && (x = /^(?:actually\s+)?(?:change|update|edit|revise)\s+(?:it|the\s+(?:message|text|draft))\s+to\s+(.+)$/i.exec(m)
+    || /^(?:actually\s+)?make\s+(?:it|the\s+(?:message|text|draft))\s+say\s+(.+)$/i.exec(m))) {
+    let bodyRaw = x[1].trim();
+    let alsoSend = false;
+    const sendTail = /[,\s]+(?:and\s+)?(?:then\s+)?(?:click|hit|press)\s+send\s*[.!?]*$/i;
+    if (sendTail.test(bodyRaw)) { alsoSend = true; bodyRaw = bodyRaw.replace(sendTail, "").trim(); }
+    if ((bodyRaw.startsWith('"') && bodyRaw.endsWith('"')) || (bodyRaw.startsWith("“") && bodyRaw.endsWith("”"))) bodyRaw = bodyRaw.slice(1, -1).trim();
+    const body = safeMessageBody(bodyRaw);
+    if (!body) return null;
+    const steps = [{ action: "messages", args: { op: "draft", to: ctx.lastDraftTo, body } }];
+    if (alsoSend) steps.push({ action: "messages", args: { op: "send", explicit_send: true } });
+    return steps;
+  }
 
   // Explicit follow-up: "click send", "send that message", "send the draft"
   if (/^(?:click|hit|press)\s+send$|^send\s+(?:that|the)\s+(?:message|text|draft)$|^send\s+it$/.test(low)) {
@@ -156,15 +171,45 @@ export function parseMessagesCommands(raw) {
 }
 
 /** Parse extended single Mac command. Returns {action,args} or null. */
-export function parseMacCommand(message) {
+export function parseMacCommand(message, ctx = null) {
   const m = stripLead(message);
   const low = m.toLowerCase().replace(/[.!?]+$/, "");
   let x;
   const cmd = (action, args = {}) => ({ action, args });
 
   // Messages draft / explicit send
-  const msgCmds = parseMessagesCommands(m);
+  const msgCmds = parseMessagesCommands(m, ctx);
   if (msgCmds && msgCmds.length === 1) return msgCmds[0];
+
+  // Multi-turn pronoun follow-ups ("slide it over", "tile it left", "disconnect it", "turn it off")
+  if (ctx) {
+    if (ctx.lastApp) {
+      if (/^(?:now\s+)?(?:slide|move|bring)\s+it\s+(?:back\s+)?(?:over\s*)?(?:(?:to|onto)\s+(?:the\s+|my\s+)?(?:main|laptop)(?:\s+(?:display|screen))?)?$/.test(low)) {
+        return cmd("slide_window_to_main", { app: ctx.lastApp });
+      }
+      if ((x = /^(?:now\s+)?tile\s+it\s+(?:to\s+the\s+|on\s+the\s+)?(left|right)$/.exec(low))) {
+        return cmd("tile_window", { app: ctx.lastApp, position: x[1] });
+      }
+      if (/^(?:now\s+)?maximize\s+it$/.test(low)) {
+        return cmd("tile_window", { app: ctx.lastApp, position: "maximize" });
+      }
+      if (/^(?:now\s+)?(?:move|send|put)\s+it\s+(?:to|onto|on)\s+(?:the\s+)?(?:virtual|hidden|fake|invisible|background)\s+(?:display|screen)$/.test(low)) {
+        return cmd("move_window_to_display", { app: ctx.lastApp, display: "virtual" });
+      }
+    }
+    if (/^(?:now\s+)?disconnect\s+it$/.test(low)) {
+      if (ctx.lastAction === "airplay" && ctx.lastAirPlayDevice) return cmd("airplay", { op: "disconnect" });
+      if (ctx.lastBluetoothDevice) return cmd("bluetooth", { op: "disconnect", device: ctx.lastBluetoothDevice });
+      if (ctx.lastAirPlayDevice) return cmd("airplay", { op: "disconnect" });
+    }
+    if ((x = /^(?:now\s+)?turn\s+it\s+(on|off)$/.exec(low))) {
+      const want = x[1];
+      if (ctx.lastToggle === "bluetooth") return cmd("bluetooth", { op: want });
+      if (ctx.lastToggle === "wifi") return cmd("wifi", { op: want });
+      if (ctx.lastToggle === "dark_mode") return cmd("appearance", { feature: "dark_mode", value: want });
+      if (ctx.lastToggle === "virtual_display") return cmd("virtual_display", { op: want === "on" ? "create" : "destroy" });
+    }
+  }
 
   // iPhone Mirroring
   if (/iphone mirror(?:ing)?/.test(low) && !/settings/.test(low)) {
@@ -345,7 +390,7 @@ export function expandVirtualOpen(clause, parseSingleBase) {
 const FILLER_CLAUSE = /^(?:work\s+in\s+the\s+background|keep\s+working|wait|do\s+your\s+thing|in\s+the\s+background)$/i;
 
 /** Parse a single or compound multi-step request into an ordered list of safe allowlisted commands. */
-export function parseChainedCommands(message, parseSingleBase) {
+export function parseChainedCommands(message, parseSingleBase, ctx = null) {
   const m = stripLead(message);
   if (!m) return [];
 
@@ -354,7 +399,7 @@ export function parseChainedCommands(message, parseSingleBase) {
   if (guarded) return [{ action: "guarded", args: { kind: guarded } }];
 
   // 2. Messages draft / draft+click-send (must run before generic "and" splitting so body text isn't split).
-  const msgCmds = parseMessagesCommands(m);
+  const msgCmds = parseMessagesCommands(m, ctx);
   if (msgCmds) return msgCmds;
 
   // 3. Try single-step virtual-open expansion ("open Notes on the invisible screen").
@@ -401,7 +446,7 @@ export function parseChainedCommands(message, parseSingleBase) {
   }
 
   // 5. Fallback: single command.
-  const one = parseSingleBase(m);
+  const one = parseSingleBase(m, ctx);
   return one ? [one] : [];
 }
 
