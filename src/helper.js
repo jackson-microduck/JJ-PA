@@ -1,7 +1,7 @@
 /** JJ-PA Computer Control Helper bridge: per-browser-session tokens, command queue, pre-paired helper scripts. */
 
 import crypto from "node:crypto";
-import { MAC_ACTIONS, validateMacArgs, parseMacCommand, detectGuardedRequest, GUARD_REPLIES } from "./mac-commands.js";
+import { MAC_ACTIONS, validateMacArgs, parseMacCommand, parseChainedCommands, detectGuardedRequest, GUARD_REPLIES, stripLead } from "./mac-commands.js";
 
 export { detectGuardedRequest, GUARD_REPLIES, parseMacCommand };
 
@@ -71,13 +71,8 @@ function cleanText(raw, max = 500) {
   return String(raw || "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").slice(0, max);
 }
 
-/** Parse a user message into a structured, allowlisted computer action, or null. */
-export function parseComputerCommand(message) {
-  const m = String(message || "").trim()
-    .replace(/^(?:hey |ok |okay )?(?:jj|jarvis)[,:]?\s*/i, "")
-    .replace(/^(?:please|can you|could you|would you)\s+/i, "")
-    .replace(/[,\s]+(?:please|for me|now|thanks|thank you)\s*[.!?]*$/i, "")
-    .replace(/^please\s+/i, "");
+function parseSingleCommand(message) {
+  const m = stripLead(message);
   const low = m.toLowerCase();
   let x;
 
@@ -97,6 +92,9 @@ export function parseComputerCommand(message) {
   }
   if (/\block\s+(?:my\s+|the\s+)?(?:screen|computer|mac|macbook|pc|laptop)\b/i.test(low)) {
     return { action: "lock_screen", args: {} };
+  }
+  if (/\b(?:send|show|push|test)\s+(?:a\s+|me\s+a\s+)?(?:test\s+)?notification\b/i.test(low)) {
+    return { action: "notify", args: {} };
   }
   if (/\b(?:pause|resume)\s+(?:the\s+)?(?:music|song|video|playback|spotify)\b|\b(?:play|pause|resume)\b.*\b(?:music|song|spotify|video|media|playback)\b|^(?:pause|play|resume)(?:\s+(?:it|music))?[.!]?$/i.test(low)) {
     return { action: "play_pause", args: {} };
@@ -135,6 +133,17 @@ export function parseComputerCommand(message) {
     if (app) return { action: "open_app", args: { app } };
   }
   return null;
+}
+
+/** Parse a user message into one or more ordered, allowlisted computer actions. */
+export function parseComputerCommands(message) {
+  return parseChainedCommands(message, parseSingleCommand);
+}
+
+/** Parse a user message into a single structured, allowlisted computer action, or null. */
+export function parseComputerCommand(message) {
+  const cmds = parseComputerCommands(message);
+  return cmds.length ? cmds[0] : null;
 }
 
 export function describeAction(cmd, osName) {
@@ -403,10 +412,29 @@ jget() {
   if [[ "$body" =~ $re ]]; then printf '%s' "\${BASH_REMATCH[1]}"; fi
 }
 aget() {
-  local body="$1" key="$2" re
-  re="\\"$key\\":\\"([^\\"]*)\\""
-  if [[ "$body" =~ $re ]]; then json_unescape "\${BASH_REMATCH[1]}"; return; fi
-  re="\\"$key\\":(true|false|-?[0-9]+)"
+  local body="$1" key="$2" prefix rest ch out="" i=0 len esc=0
+  prefix="\\"$key\\":\\""
+  if [[ "$body" == *"$prefix"* ]]; then
+    rest="\${body#*"$prefix"}"
+    len="\${#rest}"
+    while [ "$i" -lt "$len" ]; do
+      ch="\${rest:$i:1}"
+      if [ "$esc" -eq 1 ]; then
+        case "$ch" in n|r|t) out="$out " ;; *) out="$out$ch" ;; esac
+        esc=0
+      elif [ "$ch" = "\\\\" ]; then
+        esc=1
+      elif [ "$ch" = '"' ]; then
+        break
+      else
+        out="$out$ch"
+      fi
+      i=$((i+1))
+    done
+    printf '%s' "$out"
+    return
+  fi
+  local re="\\"$key\\":(true|false|-?[0-9]+)"
   if [[ "$body" =~ $re ]]; then printf '%s' "\${BASH_REMATCH[1]}"; fi
 }
 
@@ -584,8 +612,8 @@ print("; ".join(("main " if Quartz.CGDisplayIsMain(i) else "")+"display "+str(i)
         if [ "$(cat "$JJDIR/virtual.kind" 2>/dev/null)" = "betterdisplay" ]; then
           bd="$(bd_cli)"; [ -n "$bd" ] && "$bd" discard -type=VirtualScreen -virtualScreenName="JJ-PA Virtual Display" >/dev/null 2>&1
         fi
-        pkill -f "$JJDIR/jj-virtual-display" >/dev/null 2>&1
-        kill "$(cat "$JJDIR/virtual.pid")" 2>/dev/null
+        local vpid; vpid="$(cat "$JJDIR/virtual.pid" 2>/dev/null)"
+        [ -n "$vpid" ] && kill "$vpid" 2>/dev/null || pkill -f "$JJDIR/jj-virtual-display" >/dev/null 2>&1
       fi
       : > "$JJDIR/virtual.pid" 2>/dev/null
       out="Closed the virtual display." ;;
@@ -653,6 +681,27 @@ on run argv
 end run
 OSA
 )"
+  if [ "$res" = "notrunning" ] && [ "$where" = "virtual" ]; then
+    open -a "$app" >/dev/null 2>&1 && sleep 0.2
+    res="$(osa - "$app" "$x" "$y" "$w" "$h" "$pos" "$where" <<'OSA'
+on run argv
+  set appName to item 1 of argv
+  set dx to (item 2 of argv) as integer
+  set dy to (item 3 of argv) as integer
+  set dw to (item 4 of argv) as integer
+  set dh to (item 5 of argv) as integer
+  tell application "System Events"
+    if not (exists process appName) then return "notrunning"
+    tell process appName
+      if (count of windows) is 0 then return "nowindow"
+      set position of window 1 to {dx + 40, dy + 60}
+    end tell
+  end tell
+  return "ok"
+end run
+OSA
+)"
+  fi
   case "$res" in
     ok) out="Moved $app." ;;
     notrunning) ok=false; err="$app isn't running" ;;
@@ -699,6 +748,11 @@ run_extended() {
         disconnect)
           cc_click "Screen Mirroring" "" >/dev/null
           open_pane displays; out="Opened Displays settings so AirPlay can be stopped; choose your Mac's display there if it is still mirroring." ;;
+        audio)
+          valid_name "$device" || { ok=false; err="Invalid audio device"; return; }
+          local r; r="$(cc_click "Sound" "$device")"
+          if [ "$r" = "ok" ]; then out="Switched AirPlay audio to $device."
+          else open_pane sound; out="Opened Sound settings so you can choose $device."; fi ;;
         *) ok=false; err="Unknown AirPlay action" ;;
       esac ;;
     bluetooth)
@@ -715,7 +769,7 @@ if sys.argv[1]=="status": print("Bluetooth is "+state+".", end=" ")
 print(("Devices: "+", ".join(names)+".") if names else "No paired Bluetooth devices found.")' "$op" 2>/dev/null)"
           [ -z "$out" ] && { ok=false; err="Could not read Bluetooth status."; } ;;
         on|off|toggle)
-          if command -v blueutil >/dev/null 2>&1; then
+          if command -v blueutil >/dev/null 2>&1 && blueutil --version >/dev/null 2>&1; then
             case "$op" in on) blueutil --power 1 ;; off) blueutil --power 0 ;; toggle) blueutil --power toggle ;; esac >/dev/null 2>&1
             out="Bluetooth $op done."
           else
@@ -723,7 +777,7 @@ print(("Devices: "+", ".join(names)+".") if names else "No paired Bluetooth devi
           fi ;;
         connect|disconnect)
           valid_name "$device" || { ok=false; err="Invalid device name"; return; }
-          if command -v blueutil >/dev/null 2>&1; then
+          if command -v blueutil >/dev/null 2>&1 && blueutil --version >/dev/null 2>&1; then
             local addr
             addr="$(blueutil --paired --format json 2>/dev/null | /usr/bin/python3 -c 'import sys,json
 want=sys.argv[1].lower()
@@ -770,7 +824,9 @@ end tell' >/dev/null
             vb="$(display_bounds virtual)"
             if [ -n "$pos" ] && [ -n "$vb" ]; then
               local px vx; px="$(echo "$pos" | cut -d, -f1 | tr -d ' ')"; vx="$(echo "$vb" | cut -d' ' -f1)"
-              [[ "$px" =~ ^-?[0-9]+$ ]] && [[ "$vx" =~ ^-?[0-9]+$ ]] && [ "$vx" -ne 0 ] && { [ "$vx" -gt 0 ] && [ "$px" -ge "$vx" ] || [ "$vx" -lt 0 ] && [ "$px" -lt 0 ]; } && where="the virtual display"
+              if [[ "$px" =~ ^-?[0-9]+$ ]] && [[ "$vx" =~ ^-?[0-9]+$ ]] && [ "$vx" -ne 0 ]; then
+                if { [ "$vx" -gt 0 ] && [ "$px" -ge "$vx" ]; } || { [ "$vx" -lt 0 ] && [ "$px" -lt 0 ]; }; then where="the virtual display"; fi
+              fi
             fi
             out="iPhone Mirroring is running, on $where."
           else out="iPhone Mirroring isn't running."; fi ;;
@@ -786,6 +842,22 @@ end tell' >/dev/null
         status) out="$(networksetup -getairportpower "$dev" 2>/dev/null). $(networksetup -getairportnetwork "$dev" 2>/dev/null)." ;;
         on) networksetup -setairportpower "$dev" on >/dev/null 2>&1 && out="Turned Wi-Fi on." || { ok=false; err="Could not turn Wi-Fi on."; } ;;
         off) networksetup -setairportpower "$dev" off >/dev/null 2>&1 && out="Turned Wi-Fi off." || { ok=false; err="Could not turn Wi-Fi off."; } ;;
+        list_networks)
+          local nets
+          nets="$(airport -s 2>/dev/null | tail -n +2 | awk '{print $1}' | head -12 | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+          [ -z "$nets" ] && nets="$(system_profiler SPAirPortDataType 2>/dev/null | awk '/Other Local Wi-Fi Networks:/{f=1;next} f && /^ {8}[^ ]/{gsub(/^ +|:$/,""); print}' | head -12 | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+          out="Nearby Wi-Fi networks: \${nets:-none found}." ;;
+        connect)
+          local ssid pw; ssid="$(aget "$args" ssid)"; pw="$(aget "$args" password)"
+          valid_name "$ssid" || { ok=false; err="Invalid Wi-Fi network name"; return; }
+          if [ -n "$pw" ]; then
+            networksetup -setairportnetwork "$dev" "$ssid" "$pw" >/dev/null 2>&1 && out="Connected to Wi-Fi network $ssid." || { ok=false; err="Could not connect to $ssid."; }
+          else
+            networksetup -setairportnetwork "$dev" "$ssid" >/dev/null 2>&1 && out="Connected to Wi-Fi network $ssid." || { ok=false; err="Could not connect to $ssid."; }
+          fi ;;
+        ip_info)
+          local ip net; ip="$(ipconfig getifaddr "$dev" 2>/dev/null)"; net="$(networksetup -getairportnetwork "$dev" 2>/dev/null)"
+          out="\${net}. Local IP: \${ip:-unavailable}." ;;
         open_settings) open_pane wifi; out="Opened Wi-Fi settings." ;;
         *) ok=false; err="Unknown Wi-Fi action" ;;
       esac ;;
@@ -855,6 +927,63 @@ end tell' >/dev/null
         memory) out="$(memory_pressure 2>/dev/null | head -1). $(df -h / 2>/dev/null | tail -1 | awk '{print "Disk free: "$4" of "$2"."}')" ;;
         *) out="macOS $(sw_vers -productVersion 2>/dev/null) ($(uname -m)). Frontmost app: $(front_app). $(df -h / 2>/dev/null | tail -1 | awk '{print "Disk free: "$4" of "$2"."}')" ;;
       esac ;;
+    messages)
+      case "$op" in
+        open) open -a Messages >/dev/null 2>&1 && out="Opened Messages." || { ok=false; err="Could not open Messages."; } ;;
+        draft)
+          local mto mbody res; mto="$(aget "$args" to)"; mbody="$(aget "$args" body)"
+          [ -n "$mto" ] && [ -n "$mbody" ] || { ok=false; err="Need both a recipient and message text."; return; }
+          res="$(osa - "$mto" "$mbody" <<'OSA'
+-- JJ_MESSAGES_DRAFT
+on run argv
+  set recip to item 1 of argv
+  set msgBody to item 2 of argv
+  tell application "Messages" to activate
+  delay 0.4
+  tell application "System Events"
+    tell process "Messages"
+      keystroke "n" using command down
+      delay 0.3
+      keystroke recip
+      key code 36
+      delay 0.2
+      key code 48
+      keystroke msgBody
+    end tell
+  end tell
+  return "drafted"
+end run
+OSA
+)"
+          [ "$res" = "drafted" ] && out="Drafted a message to $mto: \\"$mbody\\". Say 'click send' when you want me to send it." || { ok=false; err="$AX_ERR"; } ;;
+        send)
+          if [ "$(aget "$args" explicit_send)" != "true" ]; then
+            ok=false; err="I won't send a message unless you explicitly ask me to click send."; return
+          fi
+          local mto mbody res; mto="$(aget "$args" to)"; mbody="$(aget "$args" body)"
+          res="$(osa - "$mto" "$mbody" <<'OSA'
+-- JJ_MESSAGES_SEND
+on run argv
+  set recip to item 1 of argv
+  set msgBody to item 2 of argv
+  tell application "Messages" to activate
+  delay 0.2
+  tell application "System Events"
+    tell process "Messages"
+      key code 36
+    end tell
+  end tell
+  return "sent"
+end run
+OSA
+)"
+          case "$res" in
+            sent*) out="Sent the message." ;;
+            nodraft) ok=false; err="There is no drafted message ready to send." ;;
+            *) ok=false; err="$AX_ERR" ;;
+          esac ;;
+        *) ok=false; err="Unknown Messages action" ;;
+      esac ;;
     *) return 1 ;;
   esac
   return 0
@@ -899,7 +1028,7 @@ run_cmd() {
     *) run_extended "$action" "$args" || { ok=false; err="Unsupported action"; } ;;
   esac
   local okjson=false; $ok && okjson=true
-  post /api/helper/result "{\\\"token\\\":\\\"$TOKEN\\\",\\\"id\\\":\\\"$ID\\\",\\\"ok\\\":$okjson,\\\"output\\\":$(jsonesc "$out"),\\\"error\\\":$(jsonesc "$err")}" >/dev/null
+  post /api/helper/result "{\\\"token\\\":\\\"$TOKEN\\\",\\\"id\\\":\\\"$ID\\\",\\\"ok\\\":$okjson,\\\"output\\\":\\\"$(jsonesc "$out")\\\",\\\"error\\\":\\\"$(jsonesc "$err")\\\"}" >/dev/null
   if $ok; then echo "[$(date +%H:%M:%S)] $action done"; else echo "[$(date +%H:%M:%S)] $action failed: $err"; fi
 }
 

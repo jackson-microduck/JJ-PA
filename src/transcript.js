@@ -17,6 +17,15 @@ const CLEAN_RULES = [
   [/\b(?:spot\s+a\s+fly|spot\s+if\s+i|spotify)\b/gi, "Spotify"],
   [/\bwhat'?s\s+app\b/gi, "WhatsApp"],
   [/\bmine\s+craft\b/gi, "Minecraft"],
+  [/\b(?:wi\s+fi|why\s+fi|wife\s+i)\b/gi, "Wi-Fi"],
+  [/\bair\s+play\b/gi, "AirPlay"],
+  [/\bblue\s+tooth\b/gi, "Bluetooth"],
+  [/\b(?:eye\s+phone|i\s+phone)\b/gi, "iPhone"],
+  [/\bshort\s+cuts\b/gi, "shortcuts"],
+  [/\bshort\s+cut\b/gi, "shortcut"],
+  [/\bbright\s+ness\b/gi, "brightness"],
+  [/\b(?:cal\s+cu\s+lator|calc\s+u\s+lator)\b/gi, "Calculator"],
+  [/\bscreen\s+shot\b/gi, "screenshot"],
 ];
 
 export function cleanTranscript(text) {

@@ -6,7 +6,7 @@ import { NO_VISION_REPLY } from "./vision.js";
 import { nowIso } from "./ids.js";
 import { conversationTopicText, isCompletelyOffTopic, offTopicLimitMs } from "./topic.js";
 import { builtinReply } from "./ai/builtin.js";
-import { parseComputerCommand, describeAction, NOT_CONNECTED_REPLY, PHONE_NOT_CONNECTED_REPLY } from "./helper.js";
+import { parseComputerCommands, describeAction, NOT_CONNECTED_REPLY, PHONE_NOT_CONNECTED_REPLY } from "./helper.js";
 import { GUARD_REPLIES, isOutputAction, describeMacAction } from "./mac-commands.js";
 
 export const YES = /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please do|do it|go ahead|save it|merge(?: it| them)?|affirmative|certainly|of course)(?:\s*,?\s*(?:please|sir|jj|save it|do it|merge it|merge them))?)\s*[.!]*\s*$/i;
@@ -153,31 +153,42 @@ export class JJ {
         await this.memory.addNote(remembered[1].trim().replace(/\.$/, ""), cid);
       }
 
-      // Computer control via the JJ-PA Helper connected to this browser session.
-      const compCmd = parseComputerCommand(message);
-      if (compCmd) {
+      // Computer control via the JJ-PA Helper connected to this browser session (supports multi-step chains).
+      const compCmds = parseComputerCommands(message);
+      if (compCmds.length) {
         const hs = ctx.helperSession;
         const bridge = this.helperBridge;
         const connected = Boolean(bridge && hs && bridge.isConnected(hs));
+        const guardedStep = compCmds.find((c) => c.action === "guarded");
         let reply;
         let helperPrompt = false;
-        const control = { action: compCmd.action, connected };
-        if (compCmd.action === "guarded") {
-          reply = GUARD_REPLIES[compCmd.args.kind] || GUARD_REPLIES.delete;
-          control.blocked = compCmd.args.kind;
+        const control = { action: (guardedStep || compCmds[0]).action, steps: compCmds.length, connected };
+        if (guardedStep) {
+          reply = GUARD_REPLIES[guardedStep.args.kind] || GUARD_REPLIES.delete;
+          control.blocked = guardedStep.args.kind;
         } else if (connected) {
-          const result = await bridge.dispatch(hs, compCmd, 10000);
           const dev = hs.os === "win" ? "Windows PC" : "Mac";
-          if (result.ok) {
-            reply = describeAction(compCmd, hs.os);
-            if (isOutputAction(compCmd.action)) reply = result.output ? String(result.output).trim() : describeMacAction(compCmd);
-            else if (compCmd.action === "list_apps") reply = result.output ? `Open apps on your ${dev}: ${result.output}.` : `I couldn't see any open apps on your ${dev}.`;
-          } else {
-            reply = result.error === "timeout"
-              ? "Your computer didn't respond in time. Make sure the JJ-PA Helper window is still open, then try again."
-              : `I couldn't do that on your ${dev}${result.error ? ": " + result.error : "."}`;
+          const replies = [];
+          let allOk = true;
+          for (const step of compCmds) {
+            const result = await bridge.dispatch(hs, step, 10000);
+            if (result.ok) {
+              let stepReply = describeAction(step, hs.os);
+              if (isOutputAction(step.action)) stepReply = result.output ? String(result.output).trim() : describeMacAction(step);
+              else if (step.action === "list_apps") stepReply = result.output ? `Open apps on your ${dev}: ${result.output}.` : `I couldn't see any open apps on your ${dev}.`;
+              if (!(compCmds.length > 1 && step.action === "virtual_display" && /already running/i.test(stepReply))) {
+                replies.push(stepReply);
+              }
+            } else {
+              allOk = false;
+              replies.push(result.error === "timeout"
+                ? "Your computer didn't respond in time. Make sure the JJ-PA Helper window is still open, then try again."
+                : `I couldn't do that on your ${dev}${result.error ? ": " + result.error : "."}`);
+              break;
+            }
           }
-          control.ok = result.ok;
+          reply = replies.join(" ");
+          control.ok = allOk;
         } else {
           reply = ctx.device === "phone" ? PHONE_NOT_CONNECTED_REPLY : NOT_CONNECTED_REPLY;
           helperPrompt = ctx.device !== "phone";
@@ -201,7 +212,7 @@ export class JJ {
       let prompt = this.systemPrompt(cid);
       const hsNow = ctx.helperSession;
       if (this.helperBridge && hsNow && this.helperBridge.isConnected(hsNow)) {
-        prompt += `\n\nThe JJ-PA Helper is connected, so you HAVE live computer control on the user's ${hsNow.os === "win" ? "Windows PC" : "Mac"} (open apps and websites, volume, screenshots, clipboard, list open apps, lock screen). Never say you can't control their computer. If they ask for a computer action, tell them to just say it, like "open Safari". Mac controls include the hidden virtual display, moving and sliding windows between displays, AirPlay, Bluetooth, Control Nearby Devices, iPhone Mirroring, Wi-Fi, dark mode, brightness, Focus, Settings panes, battery, keep awake, Shortcuts, media, and system info. When opening apps or content for background work or to cast to a TV, prefer the hidden virtual display so the main laptop screen (for example while Todd watches YouTube) stays uninterrupted, and slide finished windows over to the main display when done. iPhone Mirroring can be opened on the virtual display to keep it out of the way. Safety: never delete or remove files, folders or apps, never download files, never send messages or emails, and never leave the JJ browser tab unless Todd explicitly asks.`;
+        prompt += `\n\nThe JJ-PA Helper is connected, so you HAVE live computer control on the user's ${hsNow.os === "win" ? "Windows PC" : "Mac"} (open apps and websites, volume, screenshots, clipboard, list open apps, lock screen). Never say you can't control their computer. If they ask for a computer action, tell them to just say it, like "open Safari". Mac controls include the hidden virtual display, moving and sliding windows between displays, AirPlay, Bluetooth, Control Nearby Devices, iPhone Mirroring, Apple Messages (draft messages, and click send ONLY when Todd explicitly asks to send/click send), multi-step chained commands, Wi-Fi (status, on/off, scan networks, connect, IP info), AirPlay video and audio, dark mode, brightness, Focus, Settings panes, battery, keep awake, Shortcuts, media, and system info. When opening apps or content for background work or to cast to a TV, prefer the hidden virtual display so the main laptop screen (for example while Todd watches YouTube) stays uninterrupted, and slide finished windows over to the main display when done. iPhone Mirroring can be opened on the virtual display to keep it out of the way. Safety: never delete or remove files, folders or apps, never download files, never send messages or emails, and never leave the JJ browser tab unless Todd explicitly asks.`;
       } else {
         prompt += "\n\nComputer control works through the free JJ-PA Helper, which is not connected right now. If the user asks you to control their computer, say they can connect it by clicking Download Helper at the top and opening it once.";
       }
