@@ -287,7 +287,7 @@
       const r = await api("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, conversation_id: state.conversationId, source }),
+        body: JSON.stringify({ message: text, conversation_id: state.conversationId, source, device: document.body.dataset.device || "desktop" }),
         signal: state.chatAbort.signal,
       });
       const reader = r.body.getReader();
@@ -320,6 +320,7 @@
             setText(stripSir(reply));
           }
           if (ev.type === "done") {
+            if (ev.helper_prompt && window.__JJHelper) window.__JJHelper.show(true);
             if (ev.conversation_id) state.conversationId = ev.conversation_id;
             if (ev.sources) sources = ev.sources;
             if (ev.offline) bubble.classList.add("offline");
@@ -1837,4 +1838,103 @@
     state, send, sendVision, onFinal, onInterim, handleWake, bargeIn, startSession, endSession,
     setVoicePreset, cleanTranscript: cleanT, stripSir, captureCameraSnapshot,
   };
+
+  // ===== JJ-PA Computer Control Helper (desktop only) =====
+  (function helperUI() {
+    const popup = $("helperPopup"), pill = $("helperPill"), pillText = $("helperPillText");
+    if (!popup || !pill) return;
+    const dl = $("helperDownloadBtn"), sw = $("helperOsSwitch"), hint = $("helperHint");
+    const connRow = $("helperConnectedRow"), connText = $("helperConnectedText");
+    const ua = navigator.userAgent || "";
+    const isPhone = () => document.body.dataset.device === "phone" || document.documentElement.dataset.device === "phone" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(ua);
+    const isDesktopOS = () => !isPhone() && (/Macintosh|Mac OS X|Windows/i.test(ua)) && !(/Android|iPad/i.test(ua));
+    let os = /Windows/i.test(ua) ? "win" : "mac";
+    let token = null, connected = false, connOs = null, dismissed = false, pollTimer = null;
+    try { dismissed = sessionStorage.getItem("jjHelperDismissed") === "1"; } catch (e) {}
+
+    function renderOs() {
+      dl.textContent = os === "win" ? "Download for Windows" : "Download for Mac";
+      dl.href = "/api/helper/download?os=" + os + (token ? "&token=" + encodeURIComponent(token) : "");
+      sw.textContent = os === "win" ? "Download for Mac instead" : "Download for Windows instead";
+    }
+    function render() {
+      if (!isDesktopOS()) { popup.hidden = true; pill.hidden = true; return; }
+      pill.hidden = false;
+      pill.classList.toggle("connected", connected);
+      pillText.textContent = connected ? (connOs === "win" ? "Windows Connected" : "Mac Connected") : "Computer Control";
+      connRow.hidden = !connected;
+      connText.textContent = connected ? (connOs === "win" ? "Windows Connected" : "Mac Connected") : "";
+      if (connected) popup.hidden = true;
+      renderOs();
+    }
+    function show(force) {
+      if (!isDesktopOS() || connected) return;
+      if (dismissed && !force) return;
+      if (force) { dismissed = false; try { sessionStorage.removeItem("jjHelperDismissed"); } catch (e) {} }
+      popup.hidden = false;
+      refresh();
+    }
+    function hide(remember) {
+      popup.hidden = true;
+      if (remember) { dismissed = true; try { sessionStorage.setItem("jjHelperDismissed", "1"); } catch (e) {} }
+    }
+    async function refresh() {
+      try {
+        const d = await (await api("/api/helper/session", { method: "POST" })).json();
+        token = d.token; connected = Boolean(d.connected); connOs = d.os;
+      } catch (e) {}
+      render();
+      return connected;
+    }
+    function startWaitPoll() {
+      clearInterval(pollTimer);
+      let n = 0;
+      pollTimer = setInterval(async () => {
+        n++;
+        if (await refresh() || n > 150) clearInterval(pollTimer);
+      }, 2000);
+    }
+    dl.addEventListener("click", () => {
+      hint.hidden = false;
+      hint.textContent = os === "win"
+        ? "Open JJ-PA-Helper.bat from your Downloads (choose Run if Windows asks)."
+        : "Open JJ-PA-Helper.command from your Downloads. If macOS blocks it, right-click it and choose Open.";
+      startWaitPoll();
+    });
+    sw.addEventListener("click", (e) => { e.preventDefault(); os = os === "win" ? "mac" : "win"; renderOs(); });
+    $("helperDismissBtn").addEventListener("click", () => hide(true));
+    $("helperCloseBtn").addEventListener("click", () => hide(true));
+    pill.addEventListener("click", () => {
+      if (!isDesktopOS()) return;
+      if (popup.hidden) { popup.hidden = false; refresh(); } else hide(!connected);
+    });
+    $("helperDisconnectBtn").addEventListener("click", async () => {
+      try { await api("/api/helper/disconnect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) }); } catch (e) {}
+      connected = false; render(); popup.hidden = false;
+    });
+    window.addEventListener("resize", render);
+
+    window.__JJHelper = { show, hide, refresh, state: () => ({ token, connected, os: connOs }) };
+
+    const attach = () => {
+      const es = state.events;
+      if (!es || es.__helperHooked) return;
+      es.__helperHooked = true;
+      es.addEventListener("helper_status", (e) => {
+        let d = {};
+        try { d = JSON.parse(e.data); } catch (err) {}
+        if (token && d.helper_token && d.helper_token !== token) return;
+        connected = Boolean(d.connected); connOs = d.os || connOs;
+        if (connected) clearInterval(pollTimer);
+        render();
+      });
+    };
+    setInterval(attach, 1000);
+    attach();
+
+    if (isDesktopOS()) {
+      refresh().then(() => { if (!connected && !dismissed) setTimeout(() => show(false), 900); });
+      setInterval(() => { if (connected) refresh(); }, 20000);
+    }
+  })();
 })();

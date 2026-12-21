@@ -27,6 +27,7 @@ import { authStatus, driveStoreFromSession, mountAuth, requireAllowedUser } from
 import { createWebSearch } from "./websearch.js";
 import { createTts, DEFAULT_NEURAL_VOICE, NEURAL_VOICES, VOICE_PRESETS, resolvePreset } from "./tts.js";
 import { createVision } from "./vision.js";
+import { HelperBridge, buildHelperScript } from "./helper.js";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -71,6 +72,9 @@ export async function createRuntime(options = {}) {
   const tts = options.tts || createTts(options.ttsOptions || {});
   const jj = new JJ(memory, bus, status, queue, finder, fixie, ai, webSearch, { offTopicMs: options.offTopicMs });
 
+  const helper = new HelperBridge(bus);
+  jj.helperBridge = helper;
+
   const indexed = new Set(Object.keys(memory.allIndexes()));
   for (const conv of memory.allConversations()) {
     if (!indexed.has(conv.id) && (conv.messages || []).length) {
@@ -84,6 +88,7 @@ export async function createRuntime(options = {}) {
   }
 
   return {
+    helper,
     memory,
     local,
     postgres,
@@ -296,6 +301,75 @@ export async function createApp(options = {}) {
     res.json({ ok: true, conversation: tgt });
   });
 
+  // ---- JJ-PA Computer Control Helper bridge ----
+  const helper = runtime.helper || (runtime.helper = new HelperBridge(runtime.bus));
+  const helperOrigin = (req) => {
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "http").split(",")[0].trim();
+    return `${proto}://${req.get("host")}`;
+  };
+  const ensureSid = (req) => {
+    if (!req.session.helperInit) req.session.helperInit = true;
+    return req.sessionID;
+  };
+  const helperCors = (req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  };
+
+  app.post("/api/helper/session", (req, res) => {
+    const s = helper.sessionFor(ensureSid(req));
+    req.session.save(() => res.json(helper.view(s)));
+  });
+
+  app.get("/api/helper/status", (req, res) => {
+    let s = req.query.token ? helper.get(req.query.token) : null;
+    if (!s && req.sessionID) s = helper.forSession(req.sessionID);
+    const v = helper.view(s);
+    if (req.query.token && !s) return res.status(404).json({ ...v, error: "unknown_token" });
+    res.json(v);
+  });
+
+  app.get("/api/helper/download", (req, res) => {
+    let s = req.query.token ? helper.get(req.query.token) : null;
+    if (!s) s = helper.sessionFor(ensureSid(req));
+    const osName = String(req.query.os || "").toLowerCase();
+    const ua = String(req.headers["user-agent"] || "");
+    const target = osName === "win" || osName === "windows" ? "win" : osName === "mac" ? "mac" : /Windows/i.test(ua) ? "win" : "mac";
+    const file = buildHelperScript(target, helperOrigin(req), s.token);
+    res.setHeader("Content-Type", file.type);
+    res.setHeader("Content-Disposition", `attachment; filename="${file.filename}"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.send(file.body);
+  });
+
+  app.post("/api/helper/register", helperCors, (req, res) => {
+    const s = helper.register(req.body?.token, req.body?.os, req.body?.hostname);
+    if (!s) return res.status(404).json({ ok: false, error: "unknown_token" });
+    const v = helper.view(s);
+    delete v.token;
+    res.json({ ok: true, ...v });
+  });
+
+  app.get("/api/helper/poll", helperCors, async (req, res) => {
+    const out = await helper.poll(req.query.token);
+    if (!res.writableEnded) res.status(out.status).json(out.body);
+  });
+
+  app.post("/api/helper/result", helperCors, (req, res) => {
+    const ok = helper.result(req.body?.token, req.body || {});
+    if (!ok) return res.status(404).json({ ok: false, error: "unknown_token" });
+    res.json({ ok: true });
+  });
+
+  app.post("/api/helper/disconnect", (req, res) => {
+    const token = req.body?.token || helper.forSession(req.sessionID)?.token;
+    const s = token ? helper.get(token) : null;
+    // Only the owning browser session may disconnect.
+    if (s && s.sid === req.sessionID) helper.disconnect(s.token);
+    res.json({ ok: true, connected: false });
+  });
+
   app.post("/api/chat", async (req, res) => {
     const message = String(req.body?.message || "");
     if (!message.trim()) return res.status(400).json({ error: "Message is empty" });
@@ -306,7 +380,10 @@ export async function createApp(options = {}) {
       if (!res.writableFinished) aborted = true;
     });
     try {
-      for await (const ev of runtime.jj.respond(message, req.body?.conversation_id, req.body?.source || "text")) {
+      for await (const ev of runtime.jj.respond(message, req.body?.conversation_id, req.body?.source || "text", {
+          helperSession: helper.forSession(req.sessionID),
+          device: req.body?.device === "phone" ? "phone" : "desktop",
+        })) {
         if (aborted) break;
         res.write(`${JSON.stringify(ev)}\n`);
       }

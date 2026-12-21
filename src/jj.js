@@ -6,6 +6,7 @@ import { NO_VISION_REPLY } from "./vision.js";
 import { nowIso } from "./ids.js";
 import { conversationTopicText, isCompletelyOffTopic, offTopicLimitMs } from "./topic.js";
 import { builtinReply } from "./ai/builtin.js";
+import { parseComputerCommand, describeAction, NOT_CONNECTED_REPLY, PHONE_NOT_CONNECTED_REPLY } from "./helper.js";
 
 export const YES = /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please do|do it|go ahead|save it|merge(?: it| them)?|affirmative|certainly|of course)(?:\s*,?\s*(?:please|sir|jj|save it|do it|merge it|merge them))?)\s*[.!]*\s*$/i;
 export const NO = /^\s*(?:no|nope|nah|no thanks|no thank you|keep it new|new chat|keep it separate|don't|do not|negative|keep it as a new chat)(?:\s*,?\s*(?:please|sir|jj|thanks))?\s*[.!]*\s*$/i;
@@ -113,7 +114,7 @@ export class JJ {
     return { ok: true, discarded: cid };
   }
 
-  async *respond(message, cid = null, source = "text") {
+  async *respond(message, cid = null, source = "text", ctx = {}) {
     message = cleanTranscript(String(message || "").trim());
     const conv0 = await this.ensure(cid);
     cid = conv0.id;
@@ -151,6 +152,38 @@ export class JJ {
         await this.memory.addNote(remembered[1].trim().replace(/\.$/, ""), cid);
       }
 
+      // Computer control via the JJ-PA Helper connected to this browser session.
+      const compCmd = parseComputerCommand(message);
+      if (compCmd) {
+        const hs = ctx.helperSession;
+        const bridge = this.helperBridge;
+        const connected = Boolean(bridge && hs && bridge.isConnected(hs));
+        let reply;
+        let helperPrompt = false;
+        const control = { action: compCmd.action, connected };
+        if (connected) {
+          const result = await bridge.dispatch(hs, compCmd, 10000);
+          const dev = hs.os === "win" ? "Windows PC" : "Mac";
+          if (result.ok) {
+            reply = describeAction(compCmd, hs.os);
+            if (compCmd.action === "list_apps") reply = result.output ? `Open apps on your ${dev}: ${result.output}.` : `I couldn't see any open apps on your ${dev}.`;
+          } else {
+            reply = result.error === "timeout"
+              ? "Your computer didn't respond in time. Make sure the JJ-PA Helper window is still open, then try again."
+              : `I couldn't do that on your ${dev}${result.error ? ": " + result.error : "."}`;
+          }
+          control.ok = result.ok;
+        } else {
+          reply = ctx.device === "phone" ? PHONE_NOT_CONNECTED_REPLY : NOT_CONNECTED_REPLY;
+          helperPrompt = ctx.device !== "phone";
+        }
+        await this.memory.addMessage(cid, "assistant", reply, source, { offline: false });
+        this.bus.publish("conversations_changed", {});
+        yield { type: "token", text: reply };
+        yield { type: "done", conversation_id: cid, reply, offline: false, sources: [], computer_control: control, helper_prompt: helperPrompt };
+        return;
+      }
+
       this.queue.submit("finder", "search", () => this.finderJob(cid, message, firstTurn));
 
       // Cap web lookup so a slow search never delays the first reply token.
@@ -161,6 +194,12 @@ export class JJ {
 
       const conv = this.memory.getConversation(cid) || conv0;
       let prompt = this.systemPrompt(cid);
+      const hsNow = ctx.helperSession;
+      if (this.helperBridge && hsNow && this.helperBridge.isConnected(hsNow)) {
+        prompt += `\n\nThe JJ-PA Helper is connected, so you HAVE live computer control on the user's ${hsNow.os === "win" ? "Windows PC" : "Mac"} (open apps and websites, volume, screenshots, clipboard, list open apps, lock screen). Never say you can't control their computer. If they ask for a computer action, tell them to just say it, like "open Safari".`;
+      } else {
+        prompt += "\n\nComputer control works through the free JJ-PA Helper, which is not connected right now. If the user asks you to control their computer, say they can connect it by clicking Download Helper at the top and opening it once.";
+      }
       if (source === "voice") {
         prompt += "\n\nThis is a live voice call. Reply in one or two short sentences unless the user asks for more detail.";
       }

@@ -42,6 +42,7 @@ export function requireAllowedUser(req, res, next) {
   if (!allow) return next();
   const email = (req.session?.user?.email || "").toLowerCase();
   if (email && email === allow) return next();
+  if (["/api/helper/register", "/api/helper/poll", "/api/helper/result"].includes(req.path)) return next(); // helper authenticates with its paired token
   if (req.path === "/api/health" || req.path.startsWith("/auth/") || req.path.startsWith("/public")) return next();
   if (req.path.startsWith("/api/")) {
     return res.status(401).json({ error: "Please sign in with the allowed Google account." });
