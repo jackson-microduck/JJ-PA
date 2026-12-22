@@ -8,6 +8,7 @@ export { detectGuardedRequest, GUARD_REPLIES, parseMacCommand };
 export const ALLOWED_ACTIONS = new Set([
   "open_app", "open_url", "open_finder", "volume", "list_apps", "clipboard_set",
   "notify", "screenshot", "lock_screen", "play_pause",
+  "close_app", "close_url", "fullscreen_app",
   ...MAC_ACTIONS,
 ]);
 
@@ -22,7 +23,28 @@ export function validateCommand(cmd) {
   }
   const a = cmd.args || {};
   if (cmd.action === "open_app") { const app = sanitizeAppName(a.app); return app ? { action: cmd.action, args: { app } } : null; }
-  if (cmd.action === "open_url") { const url = sanitizeUrl(a.url); return url ? { action: cmd.action, args: { url } } : null; }
+  if (cmd.action === "open_url") {
+    const url = sanitizeUrl(a.url);
+    if (!url) return null;
+    const args = { url };
+    if (a.mode === "tab" || a.mode === "window") { args.mode = a.mode; args.browser = "chrome"; }
+    return { action: cmd.action, args };
+  }
+  if (cmd.action === "close_app") {
+    const app = sanitizeAppName(a.app);
+    if (!app) return null;
+    return { action: cmd.action, args: { app, quit: a.quit === true || a.quit === "true" } };
+  }
+  if (cmd.action === "close_url") {
+    const host = sanitizeHost(a.host || a.url);
+    return host ? { action: cmd.action, args: { host } } : null;
+  }
+  if (cmd.action === "fullscreen_app") {
+    const value = !(a.value === false || a.value === "false" || a.value === "off");
+    let app = a.app == null || a.app === "" || /^(?:it|that|this|front|frontmost)$/i.test(String(a.app)) ? "" : sanitizeAppName(a.app);
+    if (app == null) return null;
+    return { action: cmd.action, args: { app, value } };
+  }
   return { action: cmd.action, args: a };
 }
 
@@ -42,7 +64,39 @@ const SPECIAL_APPS = {
   notepad: "Notepad", "file explorer": "File Explorer", explorer: "File Explorer", "task manager": "Task Manager",
   paint: "Paint", word: "Microsoft Word", excel: "Microsoft Excel", powerpoint: "Microsoft PowerPoint",
   "control panel": "Control Panel", "command prompt": "Command Prompt",
+  // Todd's aliases
+  weather: "Weather", "the weather": "Weather",
+  minecraft: "Minecraft", "minecraft launcher": "Minecraft", minecraftlauncher: "Minecraft",
+  grokbot: "Grok Bot", "grok bot": "Grok Bot", "grok-bot": "Grok Bot", grok: "Grok Bot", "grock bot": "Grok Bot",
+  roblox: "Roblox",
+  imessage: "Messages", imessages: "Messages", "i message": "Messages", "i messages": "Messages",
+  "text messages": "Messages", "apple messages": "Messages", message: "Messages",
 };
+
+/** Sites Todd names by a short word: "chess" means chess.com (never Apple's Chess.app). */
+export const SITE_ALIASES = {
+  chess: "https://www.chess.com/", "chess.com": "https://www.chess.com/", "chess dot com": "https://www.chess.com/",
+  "chesscom": "https://www.chess.com/",
+  youtube: "https://www.youtube.com/", "youtube.com": "https://www.youtube.com/", "you tube": "https://www.youtube.com/",
+  google: "https://www.google.com/", "google.com": "https://www.google.com/",
+};
+
+export function sanitizeHost(raw) {
+  let h = String(raw || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0].replace(/[.!?]+$/, "");
+  if (!h || h.length > 253 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(h)) return null;
+  return h;
+}
+
+function aliasKey(raw) {
+  return String(raw || "").toLowerCase().replace(/[.!?,]+$/, "").replace(/\s+/g, " ").trim()
+    .replace(/^(?:the|my)\s+/, "").replace(/\s+(?:app|application|website|site|page)$/, "").replace(/^(?:the|my)\s+/, "").trim();
+}
+
+/** Resolve Todd's site aliases ("chess", "chess dot com") to a URL, or null. */
+export function siteAliasUrl(raw) {
+  const k = aliasKey(stripAppNameTails(String(raw || "")));
+  return SITE_ALIASES[k] || null;
+}
 
 const APP_TAIL_RES = [
   // politeness / filler
@@ -77,7 +131,7 @@ export function stripAppNameTails(raw) {
 }
 
 export function sanitizeAppName(raw) {
-  const name = stripAppNameTails(String(raw || "").trim().replace(/^(?:the|my)\s+/i, "")).replace(/^(?:the|my)\s+/i, "").replace(/[.!?]+$/, "").trim();
+  const name = stripAppNameTails(String(raw || "").trim().replace(/^(?:up\s+)?(?:the\s+|my\s+)?/i, "")).replace(/^(?:up\s+)?(?:the|my)\s+/i, "").replace(/[.!?]+$/, "").trim();
   if (!name || name.length > 60) return null;
   const key = name.toLowerCase();
   if (SPECIAL_APPS[key]) return SPECIAL_APPS[key];
@@ -103,8 +157,109 @@ function cleanText(raw, max = 500) {
   return String(raw || "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").slice(0, max);
 }
 
+const CHROME_TAIL_RE = /\s+(?:on|in|with|using|via|through)\s+(?:my\s+|the\s+)?(?:google\s+)?(?:chrome|google)(?:\s+(?:browser|chrome))?(?:\s+(?:in|as)\s+(?:a\s+)?new\s+(?:tab|window))?$/i;
+const MODE_TAIL_RE = /\s+(?:in|as|into)\s+(?:a\s+)?new\s+(tab|window)(?:\s+(?:in|on)\s+(?:google\s+)?chrome)?$/i;
+const MODE_HEAD_RE = /^(?:a\s+)?new\s+(tab|window)\s+(?:with|for|to|of)\s+/i;
+
+/** Pull "in a new tab" / "in a new window" and "on Google"/"in Chrome" hints off a request. */
+export function extractOpenHints(message) {
+  let s = String(message || "").trim().replace(/[.!?]+$/, "").trim();
+  let mode = null, chrome = false;
+  for (let i = 0; i < 3; i++) {
+    let m;
+    if ((m = MODE_TAIL_RE.exec(s))) { mode = m[1].toLowerCase(); s = s.slice(0, m.index).trim(); continue; }
+    if ((m = CHROME_TAIL_RE.exec(s))) {
+      chrome = true;
+      const inner = /\s+(?:in|as)\s+(?:a\s+)?new\s+(tab|window)$/i.exec(m[0]);
+      if (inner) mode = inner[1].toLowerCase();
+      s = s.slice(0, m.index).trim();
+      continue;
+    }
+    break;
+  }
+  const head = /^(open|launch|start|pull up|bring up|go to|show)\s+/i.exec(s);
+  if (head) {
+    const rest = s.slice(head[0].length);
+    const mh = MODE_HEAD_RE.exec(rest);
+    if (mh) { mode = mh[1].toLowerCase(); s = head[0] + rest.slice(mh[0].length); }
+  }
+  return { text: s, mode, chrome };
+}
+
+function urlForTarget(target) {
+  const t = String(target || "").trim().replace(/^(?:up\s+)?(?:the\s+|my\s+)?/i, "").replace(/\s+(?:website|site|page)$/i, "").trim();
+  const alias = siteAliasUrl(t);
+  if (alias) return alias;
+  if (/^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?$/i.test(t)) return sanitizeUrl(t);
+  return null;
+}
+
+const CLOSE_VERB_RE = /^(close|quit|exit|shut\s*down|kill)\s+(?:down\s+)?(?:up\s+)?(.+)$/i;
+const NOT_APP_CLOSE = /^(?:it|that|this|the\s+tab|tab|tabs|window|the\s+window|my\s+(?:laptop|mac|macbook|computer)|(?:the\s+)?(?:laptop|mac|computer|screen)|down|everything|all|all\s+(?:apps|windows|tabs)|the\s+door|door|jj|yourself|session|chat|call|the\s+call|helper|terminal\s+window)$/i;
+
+function parseCloseCommand(m) {
+  const x = CLOSE_VERB_RE.exec(m.replace(/[.!?]+$/, "").trim());
+  if (!x) return null;
+  const verb = x[1].toLowerCase();
+  let target = stripAppNameTails(x[2].trim()).replace(/^(?:up\s+)?(?:the\s+|my\s+)?/i, "").trim();
+  target = target.replace(/\s+(?:tab|tabs)$/i, "").trim() || target;
+  if (!target || NOT_APP_CLOSE.test(target)) return null;
+  if (/\b(?:virtual|fake|hidden|invisible)\s+(?:display|screen)\b|\biphone\s+mirroring\b|\bdisplay\b|\bscreen\b/i.test(target)) return null;
+  const site = siteAliasUrl(target) || (/^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?$/i.test(target) ? sanitizeUrl(target) : null);
+  if (site) {
+    const host = sanitizeHost(site);
+    return host ? { action: "close_url", args: { host } } : null;
+  }
+  if (/\b(?:file|document|door|mind|heart|conversation|account)\b/i.test(target)) return null;
+  const app = sanitizeAppName(target);
+  if (!app) return null;
+  return { action: "close_app", args: { app, quit: /^quit$|^exit$/.test(verb) } };
+}
+
+function parseFullscreenCommand(m, ctx) {
+  const t = m.replace(/[.!?]+$/, "").trim();
+  let x;
+  const resolveApp = (raw) => {
+    const r = String(raw || "").trim().replace(/^(?:up\s+)?(?:the\s+|my\s+)?/i, "").replace(/\s+(?:app|window)$/i, "").trim();
+    if (!r || /^(?:it|that|this)$/i.test(r)) return ctx?.lastApp || "";
+    return sanitizeAppName(r);
+  };
+  // exit full screen
+  if ((x = /^(?:exit|leave|quit|end|stop|turn\s+off|disable|un-?full\s*screen|get\s+out\s+of|take\s+(it|that|this|[\p{L}\p{N} ._-]+?)\s+out\s+of)\s*(?:the\s+|its\s+)?full\s*screen(?:\s+mode)?(?:\s+(?:on|for|in|from)?\s*(.*))?$/iu.exec(t))
+    || (x = /^un-?full\s*screen\s+(.*)$/i.exec(t))
+    || (x = /^make\s+(.+?)\s+(?:not\s+full\s*screen|windowed)$/i.exec(t))
+    || (x = /^(?:make\s+)?(.+?)\s+(?:exit|leave)\s+full\s*screen$/i.exec(t))) {
+    if (x[1]) x[1] = x[1].replace(/^(?:on|for|in|from)\s+/i, "");
+    if (!x[1] && x[2]) x[1] = x[2];
+    const app = resolveApp(x[1]);
+    if (app === null) return null;
+    return { action: "fullscreen_app", args: { app, value: false } };
+  }
+  if ((x = /^(?:make|put|turn|set|switch)\s+(.+?)\s+(?:in|into|to)?\s*full\s*screen(?:\s+mode)?$/i.exec(t))
+    || (x = /^(?:full\s*screen|maximi[sz]e(?:\s+to\s+full\s*screen)?|go\s+full\s*screen(?:\s+(?:on|in|with))?)\s*(.*)$/i.exec(t))
+    || (x = /^(.+?)\s+full\s*screen$/i.exec(t))) {
+    const raw = (x[1] || "").replace(/^(?:mode|on|in)$/i, "");
+    const app = resolveApp(raw);
+    if (app === null) return null;
+    return { action: "fullscreen_app", args: { app, value: true } };
+  }
+  return null;
+}
+
+function parseSearchCommand(m) {
+  const x = /^(?:search|google|look\s+up|search\s+for)\s+(?:google\s+for\s+|for\s+)?(.+?)(?:\s+(?:on|in|with|using)\s+(?:google|chrome))?(?:\s+(?:in|as)\s+(?:a\s+)?new\s+(?:tab|window))?$/i.exec(m.replace(/[.!?]+$/, "").trim());
+  if (!x) return null;
+  if (!/\b(?:google|chrome)\b/i.test(m) && !/^google\s+/i.test(m)) return null;
+  const q = x[1].trim().replace(/^["“]|["”]$/g, "");
+  if (!q || q.length > 200) return null;
+  const url = sanitizeUrl("https://www.google.com/search?q=" + encodeURIComponent(q));
+  return url ? { action: "open_url", args: { url } } : null;
+}
+
 function parseSingleCommand(message, ctx = null) {
-  const m = stripLead(message);
+  const hints = extractOpenHints(stripLead(message));
+  const m = hints.text || stripLead(message);
+  const hinted = hints.chrome ? m + " on google" : m;
   const low = m.toLowerCase();
   let x;
 
@@ -112,6 +267,13 @@ function parseSingleCommand(message, ctx = null) {
   if (guarded) return { action: "guarded", args: { kind: guarded } };
   const macCmd = parseMacCommand(m, ctx);
   if (macCmd) return macCmd;
+
+  const fs = parseFullscreenCommand(m, ctx);
+  if (fs) return fs;
+  const closeCmd = parseCloseCommand(m);
+  if (closeCmd) return closeCmd;
+  const search = parseSearchCommand(hinted);
+  if (search) return withMode(search, hints);
 
   if ((x = /^(?:copy|put)\s+["“]?(.+?)["”]?\s+(?:to|in|into|on)\s+(?:the |my )?clipboard\b/i.exec(m))) {
     return { action: "clipboard_set", args: { text: cleanText(x[1]) } };
@@ -150,27 +312,85 @@ function parseSingleCommand(message, ctx = null) {
     return { action: "open_finder", args: {} };
   }
   if (/^(?:open|go to|launch|play|watch|pull up)\s+(?:the\s+)?you\s*tube(?:\.com)?\s*$/i.test(m)) {
-    return { action: "open_url", args: { url: "https://www.youtube.com/" } };
+    return withMode({ action: "open_url", args: { url: "https://www.youtube.com/" } }, hints);
   }
-  if ((x = /^(?:open|go to|launch|visit|pull up|take me to)\s+(?:the\s+)?(?:website\s+)?((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?)\s*[.!]?$/i.exec(m))) {
+  if ((x = /^(?:open|go to|launch|visit|pull up|take me to|bring up|start)\s+(?:up\s+)?(?:the\s+)?(?:website\s+)?(.{1,80}?)\s*[.!?]*$/i.exec(m))) {
+    const site = siteAliasUrl(x[1]);
+    if (site) return withMode({ action: "open_url", args: { url: site } }, hints);
+  }
+  if ((x = /^(?:open|go to|launch|visit|pull up|take me to)\s+(?:up\s+)?(?:the\s+)?(?:website\s+)?((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?)\s*[.!]?$/i.exec(m))) {
     const url = sanitizeUrl(x[1]);
-    if (url) return { action: "open_url", args: { url } };
+    if (url) return withMode({ action: "open_url", args: { url } }, hints);
   }
   if ((x = /^(?:open|launch|start|pull up|bring up)\s+(?:up\s+)?(?:the\s+|my\s+)?(.{1,60}?)\s*[.!?]*$/i.exec(m))) {
     const target = x[1].trim();
     if (/^(?:a\s+)?(?:new\s+)?(?:chat|conversation)\b/i.test(target)) return null;
     if (/^(?:settings|camera|microphone|mic|voice|sidebar|menu|up)\b/i.test(target)) return null;
     if (/\b(?:file|document|door|mind|heart|conversation)\b/i.test(target)) return null;
+    // "open <something> on Google / in Chrome": a site or a Google search.
+    if (hints.chrome) {
+      const u = urlForTarget(target);
+      if (u) return withMode({ action: "open_url", args: { url: u } }, hints);
+      const q = target.replace(/^(?:the\s+)?(?:website\s+)?/i, "").trim();
+      const su = q && sanitizeUrl("https://www.google.com/search?q=" + encodeURIComponent(q));
+      if (su) return withMode({ action: "open_url", args: { url: su } }, hints);
+    }
     const app = sanitizeAppName(target);
     if (app) return { action: "open_app", args: { app } };
   }
   return null;
 }
 
+function withMode(cmd, hints) {
+  if (cmd && cmd.action === "open_url" && hints && (hints.mode || hints.chrome)) {
+    cmd = { action: "open_url", args: { ...cmd.args } };
+    if (hints.mode) { cmd.args.mode = hints.mode; cmd.args.browser = "chrome"; }
+    else cmd.args.chrome = true;
+  }
+  return cmd;
+}
+
 /** Parse a user message into one or more ordered, allowlisted computer actions. */
 export function parseComputerCommands(message, ctx = null) {
-  return parseChainedCommands(message, parseSingleCommand, ctx);
+  // "open text messages" / "close text messages" means the Messages app, not sending a text.
+  const msg = String(message || "").replace(/\b(open|launch|start|close|quit|exit)(\s+(?:up|the|my))*\s+text\s+messages\b/gi, "$1$2 Messages");
+  return parseChainedCommands(msg, parseSingleCommand, ctx);
 }
+
+const CLAUSE_SPLIT_RE = /\s*(?:,\s*then\s+|\s+and\s+then\s+|,\s*and\s+|\s+then\s+|\s+and\s+|,\s+|;\s*)/i;
+const LEADING_CONJ_RE = /^(?:(?:and|then|also|please|can you|could you)\s+)+/i;
+
+/**
+ * Split a request that mixes computer actions with a separate question/AI task, e.g.
+ * "open Spotify and tell me the capital of Japan" -> { commands: [open Spotify], rest: "tell me the capital of Japan" }.
+ * Returns null when the message is not mixed (all computer, or no computer clause at all).
+ */
+export function splitMixedComputerRequest(message, ctx = null) {
+  const full = parseComputerCommands(message, ctx);
+  if (full.length) return null;
+  const m = stripLead(message);
+  if (!m || detectGuardedRequest(m)) return null;
+  const parts = m.split(CLAUSE_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2 || parts.length > 6) return null;
+  const commands = [];
+  const rest = [];
+  for (const part of parts) {
+    const cmds = parseComputerCommands(part, ctx);
+    if (cmds.length && !cmds.some((c) => c.action === "guarded")) commands.push(...cmds);
+    else rest.push(part.replace(LEADING_CONJ_RE, "").trim());
+  }
+  if (!commands.length || !rest.length) return null;
+  return { commands, rest: rest.join(" and ") };
+}
+
+/** Steps that must run in order (display moves depend on earlier opens / virtual display creation). */
+const ORDERED_ACTIONS = new Set(["virtual_display", "move_window_to_display", "slide_window_to_main", "tile_window", "messages", "iphone_mirroring"]);
+export function canRunInParallel(steps) {
+  return steps.length > 1 && steps.every((c) => !ORDERED_ACTIONS.has(c.action));
+}
+
+export const SIMPLE_CONFIRM_ACTIONS = new Set(["open_app", "open_url", "close_app", "close_url", "fullscreen_app", "open_finder"]);
+
 
 /** Parse a user message into a single structured, allowlisted computer action, or null. */
 export function parseComputerCommand(message) {
@@ -185,6 +405,9 @@ export function describeAction(cmd, osName) {
     case "open_app": return "Opened " + a.app + " on your " + dev + ".";
     case "open_url": return "Opened " + a.url.replace(/^https?:\/\//, "").replace(/\/$/, "") + " on your " + dev + ".";
     case "open_finder": return osName === "win" ? "Opened File Explorer on your Windows PC." : "Opened Finder on your " + dev + ".";
+    case "close_app": return "Closed " + a.app + " on your " + dev + ".";
+    case "close_url": return "Closed the " + a.host + " tab on your " + dev + ".";
+    case "fullscreen_app": return (a.value === false ? "Exited full screen" : "Made " + (a.app || "it") + " full screen") + " on your " + dev + ".";
     case "volume":
       if (a.mode === "set") return "Set the volume to " + a.level + "% on your " + dev + ".";
       if (a.mode === "mute") return "Muted the volume on your " + dev + ".";
@@ -432,6 +655,8 @@ fi
 HOST="$(scutil --get ComputerName 2>/dev/null || hostname)"
 cd "$HOME" 2>/dev/null
 xattr -d com.apple.quarantine "$0" >/dev/null 2>&1
+JJ_LIB=0
+[ "\${1:-}" = "--jj-run" ] && JJ_LIB=1
 
 post() { curl -sS -m 15 -H 'Content-Type: application/json' -X POST --data "$2" "$SERVER$1"; }
 jsonesc() {
@@ -443,6 +668,7 @@ jsonesc() {
   printf '%s' "$v"
 }
 
+if [ "$JJ_LIB" != "1" ]; then
 clear
 echo "=============================================="
 echo "  JJ-PA Computer Control Helper"
@@ -460,6 +686,7 @@ echo "JJ-PA Computer Control Connected! Keep this window open or minimize it."
 echo "Close it anytime to disconnect."
 echo ""
 osascript -e 'display notification "JJ-PA Computer Control Connected" with title "JJ-PA Helper"' >/dev/null 2>&1
+fi
 
 # Fast pure-bash JSON field readers (no Python startup per command).
 json_unescape() {
@@ -1241,7 +1468,7 @@ OSA
 }
 # ---------- end extended Mac controls ----------
 
-run_cmd() {
+exec_cmd() {
   local action="$1" args="$2" out="" ok=true err=""
   case "$action" in
     open_app)
@@ -1249,9 +1476,126 @@ run_cmd() {
       if [[ "$app" =~ ^[[:alnum:]][[:alnum:][:space:]._+\\&\\'-]*$ ]]; then
         open -a "$app" 2>/dev/null || { ok=false; err="Could not find the app $app"; }
       else ok=false; err="Invalid app name"; fi ;;
+    close_app)
+      local app closeres; app="$(aget "$args" app)"
+      if [[ "$app" =~ ^[[:alnum:]][[:alnum:][:space:]._+\\&\\'-]*$ ]]; then
+        if [ "$(aget "$args" quit)" = "true" ]; then
+          osa - "$app" <<'OSA' >/dev/null || { ok=false; err="Could not quit $app"; }
+on run argv
+  tell application (item 1 of argv) to quit
+end run
+OSA
+        else
+          closeres="$(osa - "$app" <<'OSA'
+on run argv
+  set appName to item 1 of argv
+  tell application "System Events"
+    if not (exists process appName) then return "notrunning"
+    tell process appName
+      set frontmost to true
+      if (count of windows) is 0 then return "nowindow"
+      try
+        click (first button of window 1 whose subrole is "AXCloseButton")
+        return "closed"
+      end try
+    end tell
+  end tell
+  try
+    tell application appName to close front window
+    return "closed"
+  end try
+  return "failed"
+end run
+OSA
+)"
+          [ "$closeres" = "failed" ] && { ok=false; err="Could not close $app"; }
+        fi
+      else ok=false; err="Invalid app name"; fi ;;
+    close_url)
+      local host; host="$(aget "$args" host)"
+      if [[ "$host" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
+        osa - "$host" <<'OSA' >/dev/null
+on run argv
+  set h to item 1 of argv
+  repeat with b in {"Google Chrome", "Safari"}
+    set b to b as text
+    if application b is running then
+      tell application b
+        repeat with w in windows
+          try
+            set i to count of tabs of w
+            repeat while i > 0
+              try
+                if URL of tab i of w contains h then close tab i of w
+              end try
+              set i to i - 1
+            end repeat
+          end try
+        end repeat
+      end tell
+    end if
+  end repeat
+end run
+OSA
+      else ok=false; err="Invalid site"; fi ;;
+    fullscreen_app)
+      local fapp fres; fapp="$(aget "$args" app)"
+      fres="$(osa - "$fapp" "$(aget "$args" value)" <<'OSA'
+on run argv
+  set appName to item 1 of argv
+  set want to (item 2 of argv) is not "false"
+  tell application "System Events"
+    if appName is "" then set appName to name of first application process whose frontmost is true
+    if not (exists process appName) then return "notrunning"
+    tell process appName
+      set frontmost to true
+      if (count of windows) is 0 then return "nowindow"
+      try
+        set value of attribute "AXFullScreen" of window 1 to want
+        return "ok"
+      end try
+      try
+        click (first button of window 1 whose subrole is "AXFullScreenButton")
+        return "ok"
+      end try
+      keystroke "f" using {control down, command down}
+      return "ok"
+    end tell
+  end tell
+end run
+OSA
+)"
+      [ "$fres" = "ok" ] || { ok=false; err="Could not change full screen"; } ;;
     open_url)
-      local url; url="$(aget "$args" url)"
-      if [[ "$url" =~ ^https?://[^[:space:]]+$ ]]; then open "$url" 2>/dev/null || { ok=false; err="Could not open the link"; }
+      local url mode; url="$(aget "$args" url)"; mode="$(aget "$args" mode)"
+      if [[ "$url" =~ ^https?://[^[:space:]]+$ ]]; then
+        if [ "$mode" = "tab" ]; then
+          osa - "$url" <<'OSA' >/dev/null || open "$url" 2>/dev/null || { ok=false; err="Could not open the link"; }
+on run argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then
+      make new window
+      set URL of active tab of front window to (item 1 of argv)
+    else
+      tell front window to make new tab with properties {URL:(item 1 of argv)}
+    end if
+    activate
+  end tell
+end run
+OSA
+        elif [ "$mode" = "window" ]; then
+          osa - "$url" <<'OSA' >/dev/null || open "$url" 2>/dev/null || { ok=false; err="Could not open the link"; }
+on run argv
+  tell application "Google Chrome"
+    set w to make new window
+    set URL of active tab of w to (item 1 of argv)
+    activate
+  end tell
+end run
+OSA
+        else
+          open "$url" 2>/dev/null || { ok=false; err="Could not open the link"; }
+        fi
       else ok=false; err="Invalid link"; fi ;;
     open_finder) open -a Finder 2>/dev/null || { ok=false; err="Could not open Finder"; } ;;
     volume)
@@ -1278,10 +1622,46 @@ run_cmd() {
       else osascript -e 'tell application "Music" to playpause' >/dev/null 2>&1; fi ;;
     *) run_extended "$action" "$args" || { ok=false; err="Unsupported action"; } ;;
   esac
-  local okjson=false; $ok && okjson=true
-  post /api/helper/result "{\\\"token\\\":\\\"$TOKEN\\\",\\\"id\\\":\\\"$ID\\\",\\\"ok\\\":$okjson,\\\"output\\\":\\\"$(jsonesc "$out")\\\",\\\"error\\\":\\\"$(jsonesc "$err")\\\"}" >/dev/null
-  if $ok; then echo "[$(date +%H:%M:%S)] $action done"; else echo "[$(date +%H:%M:%S)] $action failed: $err"; fi
+  EXEC_OK=false; $ok && EXEC_OK=true
+  EXEC_OUT="$out"; EXEC_ERR="$err"
 }
+
+run_cmd() {
+  exec_cmd "$1" "$2"
+  post /api/helper/result "{\\\"token\\\":\\\"$TOKEN\\\",\\\"id\\\":\\\"$ID\\\",\\\"ok\\\":$EXEC_OK,\\\"output\\\":\\\"$(jsonesc "$EXEC_OUT")\\\",\\\"error\\\":\\\"$(jsonesc "$EXEC_ERR")\\\"}" >/dev/null
+  if [ "$EXEC_OK" = "true" ]; then echo "[$(date +%H:%M:%S)] $1 done"; else echo "[$(date +%H:%M:%S)] $1 failed: $EXEC_ERR"; fi
+}
+
+# Library mode: the persistent Python loop runs complex actions through the bash handlers above.
+if [ "$JJ_LIB" = "1" ]; then
+  exec_cmd "\${2:-}" "\${3:-{\}}"
+  printf 'JJRESULT\t%s\t%s\t%s\\n' "$EXEC_OK" "$(printf '%s' "$EXEC_OUT" | tr '\t\n' '  ')" "$(printf '%s' "$EXEC_ERR" | tr '\t\n' '  ')"
+  exit 0
+fi
+
+# Fast path: one persistent python3 process with keep-alive HTTPS (no per-command TLS handshake or curl startup).
+# Only used when Apple's python3 is already usable, so macOS never pops a Command Line Tools install prompt.
+if [ "\${JJ_HELPER_NO_PYTHON:-}" != "1" ] && xcode-select -p >/dev/null 2>&1 && [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import http.client, ssl' >/dev/null 2>&1; then
+  JJPY="$JJDIR/jj-helper-loop.py"
+  if { base64 -D > "$JJPY" 2>/dev/null || base64 -d > "$JJPY" 2>/dev/null; } <<'JJPYB64'
+IyBKSi1QQSBmYXN0IHBlcnNpc3RlbnQgTWFjIGhlbHBlciBsb29wOiBvbmUgcHl0aG9uMyBwcm9jZXNzLCBrZWVwLWFsaXZlIEhUVFBTIGNvbm5lY3Rpb25zLAojIG5vIHBlci1jb21tYW5kIFRMUyBoYW5kc2hha2UgYW5kIG5vIHBlci1jb21tYW5kIFB5dGhvbi9jdXJsIHN0YXJ0dXAuCmltcG9ydCBodHRwLmNsaWVudCwganNvbiwgb3MsIHJlLCBzc2wsIHN1YnByb2Nlc3MsIHN5cywgdGhyZWFkaW5nLCB0aW1lLCBnbG9iCmZyb20gdXJsbGliLnBhcnNlIGltcG9ydCB1cmxwYXJzZSwgcXVvdGUKClNFUlZFUiA9IG9zLmVudmlyb24uZ2V0KCJKSl9TRVJWRVIiLCAiIikKVE9LRU4gPSBvcy5lbnZpcm9uLmdldCgiSkpfVE9LRU4iLCAiIikKSE9TVCA9IG9zLmVudmlyb24uZ2V0KCJKSl9IT1NUIiwgIiIpClNDUklQVCA9IG9zLmVudmlyb24uZ2V0KCJKSl9TQ1JJUFQiLCAiIikKVSA9IHVybHBhcnNlKFNFUlZFUikKQkFTRSA9IFUucGF0aC5yc3RyaXAoIi8iKQoKX2xvY2FsID0gdGhyZWFkaW5nLmxvY2FsKCkKX3Bvc3RfbG9jayA9IHRocmVhZGluZy5Mb2NrKCkKCmRlZiBfY29ubigpOgogICAgYyA9IGdldGF0dHIoX2xvY2FsLCAiY29ubiIsIE5vbmUpCiAgICBpZiBjIGlzIE5vbmU6CiAgICAgICAgaWYgVS5zY2hlbWUgPT0gImh0dHBzIjoKICAgICAgICAgICAgYyA9IGh0dHAuY2xpZW50LkhUVFBTQ29ubmVjdGlvbihVLmhvc3RuYW1lLCBVLnBvcnQgb3IgNDQzLCB0aW1lb3V0PTQ1LCBjb250ZXh0PXNzbC5jcmVhdGVfZGVmYXVsdF9jb250ZXh0KCkpCiAgICAgICAgZWxzZToKICAgICAgICAgICAgYyA9IGh0dHAuY2xpZW50LkhUVFBDb25uZWN0aW9uKFUuaG9zdG5hbWUsIFUucG9ydCBvciA4MCwgdGltZW91dD00NSkKICAgICAgICBfbG9jYWwuY29ubiA9IGMKICAgIHJldHVybiBjCgpkZWYgX2Ryb3AoKToKICAgIGMgPSBnZXRhdHRyKF9sb2NhbCwgImNvbm4iLCBOb25lKQogICAgaWYgYyBpcyBub3QgTm9uZToKICAgICAgICB0cnk6IGMuY2xvc2UoKQogICAgICAgIGV4Y2VwdCBFeGNlcHRpb246IHBhc3MKICAgIF9sb2NhbC5jb25uID0gTm9uZQoKZGVmIHJlcXVlc3QobWV0aG9kLCBwYXRoLCBib2R5PU5vbmUpOgogICAgZGF0YSA9IGpzb24uZHVtcHMoYm9keSkuZW5jb2RlKCkgaWYgYm9keSBpcyBub3QgTm9uZSBlbHNlIE5vbmUKICAgIGhlYWRlcnMgPSB7IkNvbm5lY3Rpb24iOiAia2VlcC1hbGl2ZSJ9CiAgICBpZiBkYXRhIGlzIG5vdCBOb25lOiBoZWFkZXJzWyJDb250ZW50LVR5cGUiXSA9ICJhcHBsaWNhdGlvbi9qc29uIgogICAgZm9yIGF0dGVtcHQgaW4gcmFuZ2UoMik6CiAgICAgICAgdHJ5OgogICAgICAgICAgICBjID0gX2Nvbm4oKQogICAgICAgICAgICBjLnJlcXVlc3QobWV0aG9kLCBCQVNFICsgcGF0aCwgYm9keT1kYXRhLCBoZWFkZXJzPWhlYWRlcnMpCiAgICAgICAgICAgIHIgPSBjLmdldHJlc3BvbnNlKCkKICAgICAgICAgICAgcmF3ID0gci5yZWFkKCkKICAgICAgICAgICAgdHJ5OiBwYXJzZWQgPSBqc29uLmxv
+YWRzKHJhdy5kZWNvZGUoInV0Zi04Iikgb3IgInt9IikKICAgICAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbjogcGFyc2VkID0ge30KICAgICAgICAgICAgcmV0dXJuIHIuc3RhdHVzLCBwYXJzZWQKICAgICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgICAgICBfZHJvcCgpCiAgICAgICAgICAgIGlmIGF0dGVtcHQgPT0gMTogcmFpc2UKICAgIHJldHVybiAwLCB7fQoKIyAtLS0tLS0tLS0tIGluc3RhbGxlZCBhcHBzIGNhY2hlIChidWlsdCBvbmNlIGF0IHN0YXJ0dXAsIHJlZnJlc2hlZCBpbiBiYWNrZ3JvdW5kKSAtLS0tLS0tLS0tCkFQUF9ESVJTID0gWyIvQXBwbGljYXRpb25zIiwgIi9BcHBsaWNhdGlvbnMvVXRpbGl0aWVzIiwgIi9TeXN0ZW0vQXBwbGljYXRpb25zIiwgIi9TeXN0ZW0vQXBwbGljYXRpb25zL1V0aWxpdGllcyIsCiAgICAgICAgICAgIG9zLnBhdGguZXhwYW5kdXNlcigifi9BcHBsaWNhdGlvbnMiKSwgIi9TeXN0ZW0vTGlicmFyeS9Db3JlU2VydmljZXMvQXBwbGljYXRpb25zIl0KQVBQUyA9IHt9CkFQUFNfTE9DSyA9IHRocmVhZGluZy5Mb2NrKCkKCmRlZiBub3JtKHMpOgogICAgcmV0dXJuIHJlLnN1YihyIlteYS16MC05XSIsICIiLCBzdHIocykubG93ZXIoKSkKCmRlZiBzY2FuX2FwcHMoKToKICAgIGZvdW5kID0ge30KICAgIGZvciBkIGluIEFQUF9ESVJTOgogICAgICAgIGZvciBkZXB0aCBpbiAoIi8qLmFwcCIsICIvKi8qLmFwcCIpOgogICAgICAgICAgICBmb3IgcCBpbiBnbG9iLmdsb2IoZCArIGRlcHRoKToKICAgICAgICAgICAgICAgIG5hbWUgPSBvcy5wYXRoLmJhc2VuYW1lKHApWzotNF0KICAgICAgICAgICAgICAgIGZvdW5kLnNldGRlZmF1bHQobmFtZS5sb3dlcigpLCBwKQogICAgd2l0aCBBUFBTX0xPQ0s6CiAgICAgICAgQVBQUy5jbGVhcigpOyBBUFBTLnVwZGF0ZShmb3VuZCkKCmRlZiByZWZyZXNoX2xvb3AoKToKICAgIHdoaWxlIFRydWU6CiAgICAgICAgdGltZS5zbGVlcCgxMjApCiAgICAgICAgdHJ5OiBzY2FuX2FwcHMoKQogICAgICAgIGV4Y2VwdCBFeGNlcHRpb246IHBhc3MKCmRlZiByZXNvbHZlX2FwcChuYW1lKToKICAgIHdhbnQgPSBzdHIobmFtZSkuc3RyaXAoKQogICAgd2l0aCBBUFBTX0xPQ0s6CiAgICAgICAgYXBwcyA9IGRpY3QoQVBQUykKICAgIGx3ID0gd2FudC5sb3dlcigpCiAgICBpZiBsdyBpbiBhcHBzOiByZXR1cm4gYXBwc1tsd10sIG9zLnBhdGguYmFzZW5hbWUoYXBwc1tsd10pWzotNF0KICAgIG4gPSBub3JtKHdhbnQpCiAgICBpZiBub3QgbjogcmV0dXJuIE5vbmUsIHdhbnQKICAgIGJ5X25vcm0gPSB7fQogICAgZm9yIGssIHAgaW4gYXBwcy5pdGVtcygpOiBieV9ub3JtLnNldGRlZmF1bHQobm9ybShrKSwgcCkKICAgIGlmIG4gaW4gYnlfbm9ybTogcmV0dXJuIGJ5X25vcm1bbl0sIG9zLnBhdGguYmFzZW5hbWUoYnlfbm9ybVtuXSlbOi00XQogICAgY2FuZHMgPSBbayBmb3IgayBpbiBieV9ub3JtIGlmIGsuc3RhcnRzd2l0aChuKV0KICAgIGlmIG5vdCBjYW5kcyBh
+bmQgbGVuKG4pID49IDM6IGNhbmRzID0gW2sgZm9yIGsgaW4gYnlfbm9ybSBpZiBuIGluIGtdCiAgICBpZiBub3QgY2FuZHMgYW5kIGxlbihuKSA+PSA0OgogICAgICAgICMgdG9sZXJhdGUgc21hbGwgdm9pY2UtdHJhbnNjcmlwdGlvbiBzbGlwcwogICAgICAgIGltcG9ydCBkaWZmbGliCiAgICAgICAgY2FuZHMgPSBkaWZmbGliLmdldF9jbG9zZV9tYXRjaGVzKG4sIGxpc3QoYnlfbm9ybSksIG49MSwgY3V0b2ZmPTAuOCkKICAgIGlmIGNhbmRzOgogICAgICAgIGsgPSBzb3J0ZWQoY2FuZHMsIGtleT1sZW4pWzBdCiAgICAgICAgcmV0dXJuIGJ5X25vcm1ba10sIG9zLnBhdGguYmFzZW5hbWUoYnlfbm9ybVtrXSlbOi00XQogICAgcmV0dXJuIE5vbmUsIHdhbnQKCkFQUF9SRSA9IHJlLmNvbXBpbGUociJeW1x3XVtcdyAuXysmJygpLV17MCw3OX0kIiwgcmUuVSkKVVJMX1JFID0gcmUuY29tcGlsZShyIl5odHRwcz86Ly9cUyskIikKSE9TVF9SRSA9IHJlLmNvbXBpbGUociJeW2EtejAtOS1dKyg/OlwuW2EtejAtOS1dKykrJCIpCgpkZWYgcnVuKGFyZ3MsIHRpbWVvdXQ9MjApOgogICAgdHJ5OgogICAgICAgIHAgPSBzdWJwcm9jZXNzLnJ1bihhcmdzLCBzdGRvdXQ9c3VicHJvY2Vzcy5QSVBFLCBzdGRlcnI9c3VicHJvY2Vzcy5QSVBFLCB0aW1lb3V0PXRpbWVvdXQpCiAgICAgICAgcmV0dXJuIHAucmV0dXJuY29kZSA9PSAwLCBwLnN0ZG91dC5kZWNvZGUoInV0Zi04IiwgInJlcGxhY2UiKS5zdHJpcCgpLCBwLnN0ZGVyci5kZWNvZGUoInV0Zi04IiwgInJlcGxhY2UiKS5zdHJpcCgpCiAgICBleGNlcHQgRXhjZXB0aW9uIGFzIGU6CiAgICAgICAgcmV0dXJuIEZhbHNlLCAiIiwgc3RyKGUpCgpkZWYgb3NhKHNjcmlwdCwgKmFyZ3MsIHRpbWVvdXQ9MjApOgogICAgcmV0dXJuIHJ1bihbIm9zYXNjcmlwdCIsICItZSIsIHNjcmlwdF0gKyBbc3RyKGEpIGZvciBhIGluIGFyZ3NdLCB0aW1lb3V0KQoKZGVmIHNwYXduKGFyZ3MpOgogICAgdHJ5OgogICAgICAgIHN1YnByb2Nlc3MuUG9wZW4oYXJncywgc3Rkb3V0PXN1YnByb2Nlc3MuREVWTlVMTCwgc3RkZXJyPXN1YnByb2Nlc3MuREVWTlVMTCwgc3RkaW49c3VicHJvY2Vzcy5ERVZOVUxMKQogICAgICAgIHJldHVybiBUcnVlCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHJldHVybiBGYWxzZQoKZGVmIGlzX3J1bm5pbmcocHJvYyk6CiAgICBvaywgb3V0LCBfID0gb3NhKCdvbiBydW4gYXJndlxudGVsbCBhcHBsaWNhdGlvbiAiU3lzdGVtIEV2ZW50cyIgdG8gcmV0dXJuIChleGlzdHMgcHJvY2VzcyAoaXRlbSAxIG9mIGFyZ3YpKVxuZW5kIHJ1bicsIHByb2MsIHRpbWVvdXQ9OCkKICAgIHJldHVybiBvayBhbmQgb3V0ID09ICJ0cnVlIgoKZGVmIGZhc3Rfb3Blbl9hcHAoYXBwKToKICAgIHBhdGgsIHJlYWwgPSByZXNvbHZlX2FwcChhcHApCiAgICBpZiBwYXRoOgogICAgICAgIG9rLCBfLCBfID0gcnVuKFsib3BlbiIsIHBhdGhdLCB0aW1lb3V0PTE1KQogICAgICAgIGlmIG9rOiByZXR1cm4g
+VHJ1ZSwgIiIsICIiCiAgICBvaywgXywgZXJyID0gcnVuKFsib3BlbiIsICItYSIsIGFwcF0sIHRpbWVvdXQ9MTUpCiAgICBpZiBvazogcmV0dXJuIFRydWUsICIiLCAiIgogICAgIyBOZXdseSBpbnN0YWxsZWQgYXBwIG5vdCBpbiBjYWNoZSB5ZXQ6IHJlc2NhbiBvbmNlLgogICAgc2Nhbl9hcHBzKCkKICAgIHBhdGgsIHJlYWwgPSByZXNvbHZlX2FwcChhcHApCiAgICBpZiBwYXRoIGFuZCBydW4oWyJvcGVuIiwgcGF0aF0sIHRpbWVvdXQ9MTUpWzBdOiByZXR1cm4gVHJ1ZSwgIiIsICIiCiAgICByZXR1cm4gRmFsc2UsICIiLCAiQ291bGQgbm90IGZpbmQgdGhlIGFwcCAiICsgYXBwCgpDTE9TRV9SRURfWCA9ICcnJ29uIHJ1biBhcmd2CiAgc2V0IGFwcE5hbWUgdG8gaXRlbSAxIG9mIGFyZ3YKICB0ZWxsIGFwcGxpY2F0aW9uICJTeXN0ZW0gRXZlbnRzIgogICAgaWYgbm90IChleGlzdHMgcHJvY2VzcyBhcHBOYW1lKSB0aGVuIHJldHVybiAibm90cnVubmluZyIKICAgIHRlbGwgcHJvY2VzcyBhcHBOYW1lCiAgICAgIHNldCBmcm9udG1vc3QgdG8gdHJ1ZQogICAgICBpZiAoY291bnQgb2Ygd2luZG93cykgaXMgMCB0aGVuIHJldHVybiAibm93aW5kb3ciCiAgICAgIHJlcGVhdCB3aXRoIHcgaW4gd2luZG93cwogICAgICAgIHRyeQogICAgICAgICAgY2xpY2sgKGZpcnN0IGJ1dHRvbiBvZiB3IHdob3NlIHN1YnJvbGUgaXMgIkFYQ2xvc2VCdXR0b24iKQogICAgICAgICAgcmV0dXJuICJjbG9zZWQiCiAgICAgICAgZW5kIHRyeQogICAgICBlbmQgcmVwZWF0CiAgICAgIHJldHVybiAibm9idXR0b24iCiAgICBlbmQgdGVsbAogIGVuZCB0ZWxsCmVuZCBydW4nJycKCmRlZiBmYXN0X2Nsb3NlX2FwcChhcHAsIHF1aXRfaXQpOgogICAgcGF0aCwgcmVhbCA9IHJlc29sdmVfYXBwKGFwcCkKICAgIG5hbWVzID0gW3JlYWxdIGlmIHJlYWwgZWxzZSBbYXBwXQogICAgaWYgYXBwIG5vdCBpbiBuYW1lczogbmFtZXMuYXBwZW5kKGFwcCkKICAgIHRhcmdldCA9IG5hbWVzWzBdCiAgICBpZiBxdWl0X2l0OgogICAgICAgIG9rLCBfLCBlcnIgPSBvc2EoJ29uIHJ1biBhcmd2XG50ZWxsIGFwcGxpY2F0aW9uIChpdGVtIDEgb2YgYXJndikgdG8gcXVpdFxuZW5kIHJ1bicsIHRhcmdldCwgdGltZW91dD0xNSkKICAgICAgICByZXR1cm4gKFRydWUsICIiLCAiIikgaWYgb2sgZWxzZSAoRmFsc2UsICIiLCAiQ291bGQgbm90IHF1aXQgIiArIGFwcCkKICAgIGlmIG5vdCBhbnkoaXNfcnVubmluZyhuKSBmb3IgbiBpbiBuYW1lcyk6CiAgICAgICAgcmV0dXJuIFRydWUsICIiLCAiIgogICAgZm9yIG4gaW4gbmFtZXM6CiAgICAgICAgb2ssIG91dCwgXyA9IG9zYShDTE9TRV9SRURfWCwgbiwgdGltZW91dD0xNSkKICAgICAgICBpZiBvayBhbmQgb3V0IGluICgiY2xvc2VkIiwgIm5vdHJ1bm5pbmciKTogcmV0dXJuIFRydWUsICIiLCAiIgogICAgICAgIGlmIG9rIGFuZCBvdXQgPT0gIm5vd2luZG93IjogcmV0dXJuIFRydWUsICIiLCAiIgogICAgIyBGYWxsYmFjazogY2xv
+c2UgdGhlIGZyb250IHdpbmRvdyBvZiB0aGUgYXBwLgogICAgb2ssIF8sIF8gPSBvc2EoJ29uIHJ1biBhcmd2XG50ZWxsIGFwcGxpY2F0aW9uIChpdGVtIDEgb2YgYXJndikgdG8gY2xvc2UgZnJvbnQgd2luZG93XG5lbmQgcnVuJywgdGFyZ2V0LCB0aW1lb3V0PTE1KQogICAgaWYgb2s6IHJldHVybiBUcnVlLCAiIiwgIiIKICAgIG9rLCBfLCBfID0gb3NhKCdvbiBydW4gYXJndlxudGVsbCBhcHBsaWNhdGlvbiAoaXRlbSAxIG9mIGFyZ3YpIHRvIHF1aXRcbmVuZCBydW4nLCB0YXJnZXQsIHRpbWVvdXQ9MTUpCiAgICByZXR1cm4gKFRydWUsICIiLCAiIikgaWYgb2sgZWxzZSAoRmFsc2UsICIiLCAiQ291bGQgbm90IGNsb3NlICIgKyBhcHApCgpDTE9TRV9UQUJfVE1QTCA9ICcnJ29uIHJ1biBhcmd2CiAgc2V0IGggdG8gaXRlbSAxIG9mIGFyZ3YKICBzZXQgbiB0byAwCiAgaWYgYXBwbGljYXRpb24gIiVzIiBpcyBydW5uaW5nIHRoZW4KICAgIHRlbGwgYXBwbGljYXRpb24gIiVzIgogICAgICByZXBlYXQgd2l0aCB3IGluIHdpbmRvd3MKICAgICAgICB0cnkKICAgICAgICAgIHNldCBpIHRvIGNvdW50IG9mIHRhYnMgb2YgdwogICAgICAgICAgcmVwZWF0IHdoaWxlIGkgPiAwCiAgICAgICAgICAgIHRyeQogICAgICAgICAgICAgIGlmIFVSTCBvZiB0YWIgaSBvZiB3IGNvbnRhaW5zIGggdGhlbgogICAgICAgICAgICAgICAgY2xvc2UgdGFiIGkgb2YgdwogICAgICAgICAgICAgICAgc2V0IG4gdG8gbiArIDEKICAgICAgICAgICAgICBlbmQgaWYKICAgICAgICAgICAgZW5kIHRyeQogICAgICAgICAgICBzZXQgaSB0byBpIC0gMQogICAgICAgICAgZW5kIHJlcGVhdAogICAgICAgIGVuZCB0cnkKICAgICAgZW5kIHJlcGVhdAogICAgZW5kIHRlbGwKICBlbmQgaWYKICByZXR1cm4gbgplbmQgcnVuJycnCgpkZWYgZmFzdF9jbG9zZV91cmwoaG9zdCk6CiAgICB0b3RhbCA9IDAKICAgIGZvciBiIGluICgiR29vZ2xlIENocm9tZSIsICJTYWZhcmkiLCAiTWljcm9zb2Z0IEVkZ2UiLCAiQnJhdmUgQnJvd3NlciIpOgogICAgICAgIG9rLCBvdXQsIF8gPSBvc2EoQ0xPU0VfVEFCX1RNUEwgJSAoYiwgYiksIGhvc3QsIHRpbWVvdXQ9MTUpCiAgICAgICAgaWYgb2s6CiAgICAgICAgICAgIHRyeTogdG90YWwgKz0gaW50KG91dCkKICAgICAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbjogcGFzcwogICAgcmV0dXJuIFRydWUsICJDbG9zZWQgJWQgdGFiKHMpIGZvciAlcy4iICUgKHRvdGFsLCBob3N0KSwgIiIKCkNIUk9NRV9UQUIgPSAnJydvbiBydW4gYXJndgogIHNldCB1IHRvIGl0ZW0gMSBvZiBhcmd2CiAgdGVsbCBhcHBsaWNhdGlvbiAiR29vZ2xlIENocm9tZSIKICAgIGlmIChjb3VudCBvZiB3aW5kb3dzKSBpcyAwIHRoZW4KICAgICAgbWFrZSBuZXcgd2luZG93CiAgICAgIHNldCBVUkwgb2YgYWN0aXZlIHRhYiBvZiBmcm9udCB3aW5kb3cgdG8gdQogICAgZWxzZQogICAgICB0ZWxsIGZyb250IHdpbmRvdyB0byBtYWtlIG5ldyB0YWIgd2l0aCBwcm9wZXJ0
+aWVzIHtVUkw6dX0KICAgIGVuZCBpZgogICAgYWN0aXZhdGUKICBlbmQgdGVsbAplbmQgcnVuJycnCkNIUk9NRV9XSU5ET1cgPSAnJydvbiBydW4gYXJndgogIHNldCB1IHRvIGl0ZW0gMSBvZiBhcmd2CiAgdGVsbCBhcHBsaWNhdGlvbiAiR29vZ2xlIENocm9tZSIKICAgIHNldCB3IHRvIG1ha2UgbmV3IHdpbmRvdwogICAgc2V0IFVSTCBvZiBhY3RpdmUgdGFiIG9mIHcgdG8gdQogICAgYWN0aXZhdGUKICBlbmQgdGVsbAplbmQgcnVuJycnCgpkZWYgZmFzdF9vcGVuX3VybCh1cmwsIG1vZGUpOgogICAgaWYgbW9kZSA9PSAidGFiIjoKICAgICAgICBvaywgXywgXyA9IG9zYShDSFJPTUVfVEFCLCB1cmwsIHRpbWVvdXQ9MTUpCiAgICAgICAgaWYgb2s6IHJldHVybiBUcnVlLCAiIiwgIiIKICAgIGVsaWYgbW9kZSA9PSAid2luZG93IjoKICAgICAgICBvaywgXywgXyA9IG9zYShDSFJPTUVfV0lORE9XLCB1cmwsIHRpbWVvdXQ9MTUpCiAgICAgICAgaWYgb2s6IHJldHVybiBUcnVlLCAiIiwgIiIKICAgIG9rLCBfLCBfID0gcnVuKFsib3BlbiIsIHVybF0sIHRpbWVvdXQ9MTUpCiAgICByZXR1cm4gKFRydWUsICIiLCAiIikgaWYgb2sgZWxzZSAoRmFsc2UsICIiLCAiQ291bGQgbm90IG9wZW4gdGhlIGxpbmsiKQoKRlVMTFNDUkVFTiA9ICcnJ29uIHJ1biBhcmd2CiAgc2V0IGFwcE5hbWUgdG8gaXRlbSAxIG9mIGFyZ3YKICBzZXQgd2FudCB0byAoaXRlbSAyIG9mIGFyZ3YpIGlzICJ0cnVlIgogIHRlbGwgYXBwbGljYXRpb24gIlN5c3RlbSBFdmVudHMiCiAgICBpZiBhcHBOYW1lIGlzICIiIHRoZW4KICAgICAgc2V0IGFwcE5hbWUgdG8gbmFtZSBvZiBmaXJzdCBhcHBsaWNhdGlvbiBwcm9jZXNzIHdob3NlIGZyb250bW9zdCBpcyB0cnVlCiAgICBlbmQgaWYKICAgIGlmIG5vdCAoZXhpc3RzIHByb2Nlc3MgYXBwTmFtZSkgdGhlbiByZXR1cm4gIm5vdHJ1bm5pbmciCiAgICB0ZWxsIHByb2Nlc3MgYXBwTmFtZQogICAgICBzZXQgZnJvbnRtb3N0IHRvIHRydWUKICAgICAgaWYgKGNvdW50IG9mIHdpbmRvd3MpIGlzIDAgdGhlbiByZXR1cm4gIm5vd2luZG93IgogICAgICB0cnkKICAgICAgICBzZXQgdmFsdWUgb2YgYXR0cmlidXRlICJBWEZ1bGxTY3JlZW4iIG9mIHdpbmRvdyAxIHRvIHdhbnQKICAgICAgICByZXR1cm4gIm9rIgogICAgICBlbmQgdHJ5CiAgICAgIHRyeQogICAgICAgIGNsaWNrIChmaXJzdCBidXR0b24gb2Ygd2luZG93IDEgd2hvc2Ugc3Vicm9sZSBpcyAiQVhGdWxsU2NyZWVuQnV0dG9uIikKICAgICAgICByZXR1cm4gIm9rIgogICAgICBlbmQgdHJ5CiAgICAgIGtleXN0cm9rZSAiZiIgdXNpbmcge2NvbnRyb2wgZG93biwgY29tbWFuZCBkb3dufQogICAgICByZXR1cm4gIm9rIgogICAgZW5kIHRlbGwKICBlbmQgdGVsbAplbmQgcnVuJycnCgpkZWYgZmFzdF9mdWxsc2NyZWVuKGFwcCwgdmFsdWUpOgogICAgdGFyZ2V0ID0gYXBwCiAgICBpZiBhcHA6CiAgICAgICAgcGF0aCwgcmVhbCA9IHJlc29sdmVfYXBwKGFwcCkKICAgICAg
+ICBpZiByZWFsOiB0YXJnZXQgPSByZWFsCiAgICAgICAgc3Bhd24oWyJvcGVuIiwgIi1hIiwgdGFyZ2V0XSkKICAgIG9rLCBvdXQsIGVyciA9IG9zYShGVUxMU0NSRUVOLCB0YXJnZXQsICJ0cnVlIiBpZiB2YWx1ZSBlbHNlICJmYWxzZSIsIHRpbWVvdXQ9MTUpCiAgICBpZiBvayBhbmQgb3V0ID09ICJvayI6IHJldHVybiBUcnVlLCAiIiwgIiIKICAgIGlmIG91dCA9PSAibm90cnVubmluZyI6IHJldHVybiBGYWxzZSwgIiIsIChhcHAgb3IgIlRoZSBmcm9udCBhcHAiKSArICIgaXNuJ3QgcnVubmluZyIKICAgIGlmIG91dCA9PSAibm93aW5kb3ciOiByZXR1cm4gRmFsc2UsICIiLCAoYXBwIG9yICJUaGUgZnJvbnQgYXBwIikgKyAiIGhhcyBubyBvcGVuIHdpbmRvdyIKICAgIHJldHVybiBGYWxzZSwgIiIsICJBbGxvdyBUZXJtaW5hbCBpbiBTeXN0ZW0gU2V0dGluZ3MgPiBQcml2YWN5ICYgU2VjdXJpdHkgPiBBY2Nlc3NpYmlsaXR5IHNvIEpKIGNhbiBkbyB0aGlzLiIKCmRlZiBmYXN0X3ZvbHVtZShhKToKICAgIG1vZGUgPSBzdHIoYS5nZXQoIm1vZGUiLCAiIikpCiAgICBpZiBtb2RlID09ICJzZXQiOgogICAgICAgIHRyeTogbHZsID0gaW50KGEuZ2V0KCJsZXZlbCIpKQogICAgICAgIGV4Y2VwdCBFeGNlcHRpb246IHJldHVybiBGYWxzZSwgIiIsICJJbnZhbGlkIGxldmVsIgogICAgICAgIHNjcmlwdCA9ICJzZXQgdm9sdW1lIG91dHB1dCB2b2x1bWUgJWQiICUgbWF4KDAsIG1pbigxMDAsIGx2bCkpCiAgICBlbGlmIG1vZGUgPT0gInVwIjogc2NyaXB0ID0gInNldCB2b2x1bWUgb3V0cHV0IHZvbHVtZSAoKG91dHB1dCB2b2x1bWUgb2YgKGdldCB2b2x1bWUgc2V0dGluZ3MpKSArIDEyKSIKICAgIGVsaWYgbW9kZSA9PSAiZG93biI6IHNjcmlwdCA9ICJzZXQgdm9sdW1lIG91dHB1dCB2b2x1bWUgKChvdXRwdXQgdm9sdW1lIG9mIChnZXQgdm9sdW1lIHNldHRpbmdzKSkgLSAxMikiCiAgICBlbGlmIG1vZGUgPT0gIm11dGUiOiBzY3JpcHQgPSAic2V0IHZvbHVtZSB3aXRoIG91dHB1dCBtdXRlZCIKICAgIGVsaWYgbW9kZSA9PSAidW5tdXRlIjogc2NyaXB0ID0gInNldCB2b2x1bWUgd2l0aG91dCBvdXRwdXQgbXV0ZWQiCiAgICBlbHNlOiByZXR1cm4gRmFsc2UsICIiLCAiVW5rbm93biB2b2x1bWUgbW9kZSIKICAgIG9rLCBfLCBfID0gb3NhKHNjcmlwdCwgdGltZW91dD0xMCkKICAgIHJldHVybiAoVHJ1ZSwgIiIsICIiKSBpZiBvayBlbHNlIChGYWxzZSwgIiIsICJDb3VsZCBub3QgY2hhbmdlIHRoZSB2b2x1bWUiKQoKZGVmIGZhc3RfcGxheV9wYXVzZSgpOgogICAgaWYgc3VicHJvY2Vzcy5ydW4oWyJwZ3JlcCIsICIteHEiLCAiU3BvdGlmeSJdKS5yZXR1cm5jb2RlID09IDA6CiAgICAgICAgYXBwID0gIlNwb3RpZnkiCiAgICBlbHNlOgogICAgICAgIGFwcCA9ICJNdXNpYyIKICAgIG9rLCBfLCBfID0gb3NhKCd0ZWxsIGFwcGxpY2F0aW9uICIlcyIgdG8gcGxheXBhdXNlJyAlIGFwcCwgdGltZW91dD0xMCkKICAgIHJldHVybiAoVHJ1ZSwg
+IiIsICIiKSBpZiBvayBlbHNlIChGYWxzZSwgIiIsICJDb3VsZCBub3QgdG9nZ2xlIHBsYXkvcGF1c2UiKQoKZGVmIGZhc3RfbG9jaygpOgogICAgb2ssIF8sIF8gPSBydW4oWyJwbXNldCIsICJkaXNwbGF5c2xlZXBub3ciXSwgdGltZW91dD0xMCkKICAgIHJldHVybiAoVHJ1ZSwgIiIsICIiKSBpZiBvayBlbHNlIChGYWxzZSwgIiIsICJDb3VsZCBub3QgbG9jayB0aGUgc2NyZWVuIikKCmRlZiBiYXNoX2ZhbGxiYWNrKGFjdGlvbiwgYXJncyk6CiAgICB0cnk6CiAgICAgICAgcCA9IHN1YnByb2Nlc3MucnVuKFsiL2Jpbi9iYXNoIiwgU0NSSVBULCAiLS1qai1ydW4iLCBhY3Rpb24sIGpzb24uZHVtcHMoYXJncyldLAogICAgICAgICAgICAgICAgICAgICAgICAgICBzdGRvdXQ9c3VicHJvY2Vzcy5QSVBFLCBzdGRlcnI9c3VicHJvY2Vzcy5QSVBFLCB0aW1lb3V0PTEyMCkKICAgICAgICBsaW5lcyA9IHAuc3Rkb3V0LmRlY29kZSgidXRmLTgiLCAicmVwbGFjZSIpLnNwbGl0KCJcbiIpCiAgICAgICAgZm9yIGxpbmUgaW4gcmV2ZXJzZWQobGluZXMpOgogICAgICAgICAgICBpZiBsaW5lLnN0YXJ0c3dpdGgoIkpKUkVTVUxUXHQiKToKICAgICAgICAgICAgICAgIHBhcnRzID0gbGluZS5zcGxpdCgiXHQiKQogICAgICAgICAgICAgICAgd2hpbGUgbGVuKHBhcnRzKSA8IDQ6IHBhcnRzLmFwcGVuZCgiIikKICAgICAgICAgICAgICAgIHJldHVybiBwYXJ0c1sxXSA9PSAidHJ1ZSIsIHBhcnRzWzJdLCBwYXJ0c1szXQogICAgICAgIHJldHVybiBGYWxzZSwgIiIsICJVbnN1cHBvcnRlZCBhY3Rpb24iCiAgICBleGNlcHQgRXhjZXB0aW9uIGFzIGU6CiAgICAgICAgcmV0dXJuIEZhbHNlLCAiIiwgc3RyKGUpCgpkZWYgZXhlY3V0ZShhY3Rpb24sIGFyZ3MpOgogICAgYSA9IGFyZ3MgaWYgaXNpbnN0YW5jZShhcmdzLCBkaWN0KSBlbHNlIHt9CiAgICB0cnk6CiAgICAgICAgaWYgYWN0aW9uID09ICJvcGVuX2FwcCI6CiAgICAgICAgICAgIGFwcCA9IHN0cihhLmdldCgiYXBwIiwgIiIpKQogICAgICAgICAgICBpZiBub3QgQVBQX1JFLm1hdGNoKGFwcCk6IHJldHVybiBGYWxzZSwgIiIsICJJbnZhbGlkIGFwcCBuYW1lIgogICAgICAgICAgICByZXR1cm4gZmFzdF9vcGVuX2FwcChhcHApCiAgICAgICAgaWYgYWN0aW9uID09ICJvcGVuX3VybCI6CiAgICAgICAgICAgIHVybCA9IHN0cihhLmdldCgidXJsIiwgIiIpKQogICAgICAgICAgICBpZiBub3QgVVJMX1JFLm1hdGNoKHVybCk6IHJldHVybiBGYWxzZSwgIiIsICJJbnZhbGlkIGxpbmsiCiAgICAgICAgICAgIHJldHVybiBmYXN0X29wZW5fdXJsKHVybCwgYS5nZXQoIm1vZGUiKSkKICAgICAgICBpZiBhY3Rpb24gPT0gImNsb3NlX2FwcCI6CiAgICAgICAgICAgIGFwcCA9IHN0cihhLmdldCgiYXBwIiwgIiIpKQogICAgICAgICAgICBpZiBub3QgQVBQX1JFLm1hdGNoKGFwcCk6IHJldHVybiBGYWxzZSwgIiIsICJJbnZhbGlkIGFwcCBuYW1lIgogICAgICAgICAgICByZXR1cm4gZmFzdF9jbG9zZV9hcHAo
+YXBwLCBhLmdldCgicXVpdCIpIGlzIFRydWUgb3IgYS5nZXQoInF1aXQiKSA9PSAidHJ1ZSIpCiAgICAgICAgaWYgYWN0aW9uID09ICJjbG9zZV91cmwiOgogICAgICAgICAgICBob3N0ID0gc3RyKGEuZ2V0KCJob3N0IiwgIiIpKS5sb3dlcigpCiAgICAgICAgICAgIGlmIG5vdCBIT1NUX1JFLm1hdGNoKGhvc3QpOiByZXR1cm4gRmFsc2UsICIiLCAiSW52YWxpZCBzaXRlIgogICAgICAgICAgICByZXR1cm4gZmFzdF9jbG9zZV91cmwoaG9zdCkKICAgICAgICBpZiBhY3Rpb24gPT0gImZ1bGxzY3JlZW5fYXBwIjoKICAgICAgICAgICAgYXBwID0gc3RyKGEuZ2V0KCJhcHAiLCAiIikgb3IgIiIpCiAgICAgICAgICAgIGlmIGFwcCBhbmQgbm90IEFQUF9SRS5tYXRjaChhcHApOiByZXR1cm4gRmFsc2UsICIiLCAiSW52YWxpZCBhcHAgbmFtZSIKICAgICAgICAgICAgcmV0dXJuIGZhc3RfZnVsbHNjcmVlbihhcHAsIG5vdCAoYS5nZXQoInZhbHVlIikgaXMgRmFsc2Ugb3IgYS5nZXQoInZhbHVlIikgPT0gImZhbHNlIikpCiAgICAgICAgaWYgYWN0aW9uID09ICJvcGVuX2ZpbmRlciI6CiAgICAgICAgICAgIG9rLCBfLCBfID0gcnVuKFsib3BlbiIsICItYSIsICJGaW5kZXIiXSwgdGltZW91dD0xMCkKICAgICAgICAgICAgcmV0dXJuIChUcnVlLCAiIiwgIiIpIGlmIG9rIGVsc2UgKEZhbHNlLCAiIiwgIkNvdWxkIG5vdCBvcGVuIEZpbmRlciIpCiAgICAgICAgaWYgYWN0aW9uID09ICJ2b2x1bWUiOiByZXR1cm4gZmFzdF92b2x1bWUoYSkKICAgICAgICBpZiBhY3Rpb24gPT0gInBsYXlfcGF1c2UiOiByZXR1cm4gZmFzdF9wbGF5X3BhdXNlKCkKICAgICAgICBpZiBhY3Rpb24gPT0gImxvY2tfc2NyZWVuIjogcmV0dXJuIGZhc3RfbG9jaygpCiAgICBleGNlcHQgRXhjZXB0aW9uIGFzIGU6CiAgICAgICAgcmV0dXJuIEZhbHNlLCAiIiwgc3RyKGUpCiAgICByZXR1cm4gYmFzaF9mYWxsYmFjayhhY3Rpb24sIGEpCgpkZWYgbG9nKG1zZyk6CiAgICBzeXMuc3Rkb3V0LndyaXRlKG1zZyArICJcbiIpOyBzeXMuc3Rkb3V0LmZsdXNoKCkKCmRlZiBoYW5kbGUoY21kKToKICAgIGFjdGlvbiA9IHN0cihjbWQuZ2V0KCJhY3Rpb24iLCAiIikpCiAgICBvaywgb3V0LCBlcnIgPSBleGVjdXRlKGFjdGlvbiwgY21kLmdldCgiYXJncyIpIG9yIHt9KQogICAgdHJ5OgogICAgICAgIHdpdGggX3Bvc3RfbG9jazoKICAgICAgICAgICAgcmVxdWVzdCgiUE9TVCIsICIvYXBpL2hlbHBlci9yZXN1bHQiLCB7InRva2VuIjogVE9LRU4sICJpZCI6IHN0cihjbWQuZ2V0KCJpZCIsICIiKSksICJvayI6IGJvb2wob2spLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAib3V0cHV0Ijogc3RyKG91dCBvciAiIilbOjQwMDBdLCAiZXJyb3IiOiBzdHIoZXJyIG9yICIiKVs6NTAwXX0pCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHBhc3MKICAgIHQgPSB0aW1lLnN0cmZ0aW1lKCIlSDolTTolUyIpCiAgICBsb2coIlslc10gJXMg
+ZG9uZSIgJSAodCwgYWN0aW9uKSBpZiBvayBlbHNlICJbJXNdICVzIGZhaWxlZDogJXMiICUgKHQsIGFjdGlvbiwgZXJyKSkKCmRlZiByZWdpc3RlcigpOgogICAgdHJ5OgogICAgICAgIHN0LCBib2R5ID0gcmVxdWVzdCgiUE9TVCIsICIvYXBpL2hlbHBlci9yZWdpc3RlciIsIHsidG9rZW4iOiBUT0tFTiwgIm9zIjogIm1hYyIsICJob3N0bmFtZSI6IEhPU1R9KQogICAgICAgIHJldHVybiBzdCA9PSAyMDAgYW5kIGJvZHkuZ2V0KCJvayIpIGlzIFRydWUKICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgcmV0dXJuIEZhbHNlCgpkZWYgbWFpbigpOgogICAgc2Nhbl9hcHBzKCkKICAgIHRocmVhZGluZy5UaHJlYWQodGFyZ2V0PXJlZnJlc2hfbG9vcCwgZGFlbW9uPVRydWUpLnN0YXJ0KCkKICAgIGZhaWxzID0gMAogICAgd2hpbGUgVHJ1ZToKICAgICAgICB0cnk6CiAgICAgICAgICAgIHN0LCBib2R5ID0gcmVxdWVzdCgiR0VUIiwgIi9hcGkvaGVscGVyL3BvbGw/dG9rZW49IiArIHF1b3RlKFRPS0VOKSkKICAgICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgICAgICBzdCwgYm9keSA9IDAsIHt9CiAgICAgICAgaWYgc3QgPT0gNDA0OgogICAgICAgICAgICBpZiByZWdpc3RlcigpOgogICAgICAgICAgICAgICAgZmFpbHMgPSAwOyBjb250aW51ZQogICAgICAgICAgICBsb2coIkRpc2Nvbm5lY3RlZCAoc2Vzc2lvbiBleHBpcmVkKS4iKTsgcmV0dXJuIDEKICAgICAgICBpZiBzdCAhPSAyMDA6CiAgICAgICAgICAgIGZhaWxzICs9IDEKICAgICAgICAgICAgaWYgZmFpbHMgPiAyMDoKICAgICAgICAgICAgICAgIGxvZygiTG9zdCBjb25uZWN0aW9uIHRvIEpKLVBBLiIpOyByZXR1cm4gMQogICAgICAgICAgICB0aW1lLnNsZWVwKDIpOyBjb250aW51ZQogICAgICAgIGZhaWxzID0gMAogICAgICAgIGlmIGJvZHkuZ2V0KCJkaXNjb25uZWN0IikgaXMgVHJ1ZToKICAgICAgICAgICAgbG9nKCJEaXNjb25uZWN0ZWQgZnJvbSBKSi1QQS4gWW91IGNhbiBjbG9zZSB0aGlzIHdpbmRvdy4iKTsgcmV0dXJuIDAKICAgICAgICBjbWRzID0gYm9keS5nZXQoImNvbW1hbmRzIikgaWYgaXNpbnN0YW5jZShib2R5LmdldCgiY29tbWFuZHMiKSwgbGlzdCkgZWxzZSAoW2JvZHldIGlmIGJvZHkuZ2V0KCJpZCIpIGVsc2UgW10pCiAgICAgICAgZm9yIGNtZCBpbiBjbWRzOgogICAgICAgICAgICBpZiBub3QgY21kLmdldCgiaWQiKTogY29udGludWUKICAgICAgICAgICAgIyBSdW4gZWFjaCBjb21tYW5kIG9uIGl0cyBvd24gdGhyZWFkIHNvIGJhY2stdG8tYmFjayBjb21tYW5kcyBuZXZlciB3YWl0IG9uIGVhY2ggb3RoZXIuCiAgICAgICAgICAgIHRocmVhZGluZy5UaHJlYWQodGFyZ2V0PWhhbmRsZSwgYXJncz0oY21kLCksIGRhZW1vbj1UcnVlKS5zdGFydCgpCgppZiBfX25hbWVfXyA9PSAiX19tYWluX18iOgogICAgc3lzLmV4aXQobWFpbigpIG9yIDApCg==
+JJPYB64
+  then
+    if /usr/bin/python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$JJPY" >/dev/null 2>&1; then
+      JJ_SERVER="$SERVER" JJ_TOKEN="$TOKEN" JJ_HOST="$HOST" JJ_SCRIPT="$0" /usr/bin/python3 -u "$JJPY"
+      exit $?
+    fi
+  fi
+fi
 
 FAILS=0
 while true; do
@@ -1375,6 +1755,54 @@ while ($true) {
       }
       'lock_screen' { rundll32.exe user32.dll,LockWorkStation }
       'play_pause' { [System.Windows.Forms.SendKeys]::SendWait([char]0xB3) }
+      'close_app' {
+        $app = [string]$a.app
+        if ($app -notmatch '^[\p{L}\p{N}][\p{L}\p{N} ._+&''-]*$') { throw 'Invalid app name' }
+        $names = @{ 'Calculator'='CalculatorApp','calc'; 'Notepad'='notepad'; 'Paint'='mspaint'; 'File Explorer'='explorer'; 'Finder'='explorer'; 'Task Manager'='Taskmgr'; 'Google Chrome'='chrome'; 'Microsoft Edge'='msedge'; 'Visual Studio Code'='Code'; 'zoom.us'='Zoom' }
+        $procs = @($app -replace ' ', '')
+        if ($names.ContainsKey($app)) { $procs = @($names[$app]) + $procs }
+        $found = @()
+        foreach ($n in $procs) { $found += @(Get-Process -Name $n -ErrorAction SilentlyContinue) }
+        if ($found.Count -eq 0) { $found = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and ($_.ProcessName -like ('*' + ($app -replace ' ', '') + '*') -or $_.MainWindowTitle -like ('*' + $app + '*')) }) }
+        if ($found.Count -eq 0) { $out = $app + ' is not running.' }
+        else {
+          foreach ($p in $found) {
+            # Graceful close = clicking the window's close (X) button; "quit"/"exit" closes the app's main window too.
+            try { [void]$p.CloseMainWindow() } catch { }
+          }
+        }
+      }
+      'close_url' {
+        $h = [string]$a.host
+        if ($h -notmatch '^[a-z0-9-]+(\.[a-z0-9-]+)+$') { throw 'Invalid site' }
+        $label = ($h -split '\.')[0]
+        $closed = 0
+        try {
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          $tabs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)))
+          foreach ($t in $tabs) {
+            if ($t.Current.Name -and $t.Current.Name.ToLower().Contains($label)) {
+              try { $sel = $t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern); $sel.Select(); [System.Windows.Forms.SendKeys]::SendWait('^w'); $closed++ } catch { }
+            }
+          }
+        } catch { }
+        $out = 'Closed ' + $closed + ' tab(s) for ' + $h + '.'
+      }
+      'fullscreen_app' {
+        $app = [string]$a.app
+        $want = -not ($a.value -eq $false -or [string]$a.value -eq 'false')
+        $p = $null
+        if ($app) {
+          if ($app -match '^[\p{L}\p{N}][\p{L}\p{N} ._+&''-]*$') {
+            try { Start-Process $app -ErrorAction Stop } catch { }
+            Start-Sleep -Milliseconds 300
+            $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -ieq ($app -replace ' ', '') -or $_.MainWindowTitle -like ('*' + $app + '*')) } | Select-Object -First 1
+          }
+        }
+        if (-not $p) { $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
+        if ($p) { try { [void][System.Windows.Forms.SendKeys] } catch { }; $sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);'; $t = Add-Type -MemberDefinition $sig -Name JJWin -Namespace JJ -PassThru -ErrorAction SilentlyContinue; if ($t) { [void]$t::SetForegroundWindow($p.MainWindowHandle) }; Start-Sleep -Milliseconds 100; [System.Windows.Forms.SendKeys]::SendWait('{F11}') } else { throw 'Could not find a window to make full screen' }
+      }
       default { throw 'This control is only available on a Mac' }
     }
   } catch { $ok = $false; $err = $_.Exception.Message }

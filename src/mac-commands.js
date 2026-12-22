@@ -153,7 +153,7 @@ const VIRT_RE = /(?:virtual|fake|hidden|invisible)\s+(?:display|screen)/i;
 
 export function stripLead(message) {
   let s = String(message || "").trim();
-  const leadRe = /^(?:(?:uh|um|erm|er|like|yo|so|well)[,\s]+|(?:hey|ok|okay)\s+(?:jj|jarvis)[,:]?\s*|(?:jj|jarvis)[,:]\s*|(?:please|can you|could you|would you|go ahead and|just|now)\s+)/i;
+  const leadRe = /^(?:(?:uh|um|erm|er|like|yo|so|well)[,\s]+|(?:hey|ok|okay)\s+(?:jj|jarvis)[,:]?\s*|(?:jj|jarvis)[,:]\s*|(?:jj|jarvis)\s+(?=(?:please\s+)?(?:open|launch|start|close|quit|exit|shut|pull|bring|show|go|turn|set|mute|unmute|lock|take|list|move|slide|put|create|draft|make|search|full|exit|play|pause|what|which)\b)|(?:please|can you|could you|would you|go ahead and|just|now)\s+)/i;
   for (let i = 0; i < 8; i++) {
     const next = s.replace(leadRe, "").trim();
     if (next === s) break;

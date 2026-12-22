@@ -98,7 +98,7 @@ test("helper session, script generation, roundtrip, disconnect", async () => {
       body: JSON.stringify({ token: s1.token, id: cmd.id, ok: true, output: "" }),
     });
     const done = await chatP;
-    assert.equal(done.reply, "Opened Messages on your Mac.");
+    assert.equal(done.reply, "Yes.");
     assert.equal(done.computer_control.connected, true);
 
     // command queued before poll is delivered immediately

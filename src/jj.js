@@ -7,8 +7,33 @@ import { NO_VISION_REPLY } from "./vision.js";
 import { nowIso } from "./ids.js";
 import { conversationTopicText, isCompletelyOffTopic, offTopicLimitMs } from "./topic.js";
 import { builtinReply } from "./ai/builtin.js";
-import { parseComputerCommands, describeAction, NOT_CONNECTED_REPLY, PHONE_NOT_CONNECTED_REPLY } from "./helper.js";
+import { parseComputerCommands, splitMixedComputerRequest, canRunInParallel, SIMPLE_CONFIRM_ACTIONS, describeAction, NOT_CONNECTED_REPLY, PHONE_NOT_CONNECTED_REPLY } from "./helper.js";
 import { GUARD_REPLIES, isOutputAction, describeMacAction } from "./mac-commands.js";
+
+export const REPEAT_OPEN_MS = 60000;
+export const CHROME_OPEN_QUESTION = "New tab in your existing Chrome, or pull it out into a new Chrome window?";
+
+/** Interpret the answer to the Chrome new-tab vs new-window question. Returns "tab", "window" or null. */
+export function chromeOpenChoice(message) {
+  const s = String(message || "").toLowerCase().replace(/^(?:(?:uh|um|like)\s+)?(?:jj|jarvis)[,\s]+/, "").replace(/[.!?,]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!s || s.split(" ").length > 8) return null;
+  if (/\b(?:new|separate|another|different)\s+(?:chrome\s+)?window\b|\bbring (?:it )?out\b|\bpull (?:it )?out\b|\bseparate\b|\bpop (?:it )?out\b|^(?:a )?new(?: one)?$/.test(s)) return "window";
+  if (/\bnew tab\b|\bexisting\b|\bkeep it\b|\bsame window\b|\btab\b|\bkeep\b|\bcurrent\b|\badd it\b/.test(s)) return "tab";
+  return null;
+}
+
+const EXPLICIT_MODE_RE = /\bnew\s+(?:tab|window)\b/i;
+const CHROME_WORD_RE = /\b(?:google|chrome)\b/i;
+
+/** Ask "new tab or new window?" for website opens / Google / Chrome requests that didn't say which. */
+export function shouldAskChromeOpen(message, cmds) {
+  if (!cmds.length || !cmds.every((c) => c.action === "open_url")) return false;
+  if (cmds.some((c) => c.args?.mode)) return false;
+  if (EXPLICIT_MODE_RE.test(message)) return false;
+  // Ask for Google / Chrome requests, and for chess.com (Todd opens chess in the browser).
+  if (CHROME_WORD_RE.test(message) || cmds.some((c) => c.args?.chrome)) return true;
+  return cmds.some((c) => /(^|\/\/)(www\.)?chess\.com/i.test(String(c.args?.url || "")));
+}
 
 export const YES = /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please do|do it|go ahead|save it|merge(?: it| them)?|affirmative|certainly|of course)(?:\s*,?\s*(?:please|sir|jj|save it|do it|merge it|merge them))?)\s*[.!]*\s*$/i;
 export const NO = /^\s*(?:no|nope|nah|no thanks|no thank you|keep it new|new chat|keep it separate|don't|do not|negative|keep it as a new chat)(?:\s*,?\s*(?:please|sir|jj|thanks))?\s*[.!]*\s*$/i;
@@ -229,51 +254,60 @@ export class JJ {
       }
 
       // Computer control via the JJ-PA Helper connected to this browser session (supports multi-step chains + multi-turn context).
-      const compCmds = parseComputerCommands(message, ctx.helperSession?.context || null);
+      const hctx = ctx.helperSession?.context || null;
+      let compCmds = parseComputerCommands(message, hctx);
+      let mixedRest = null;
+      if (!compCmds.length) {
+        const mixed = splitMixedComputerRequest(message, hctx);
+        if (mixed) { compCmds = mixed.commands; mixedRest = mixed.rest; }
+      }
+      const hsPending = ctx.helperSession;
+      const pendingChrome = hsPending?.context?.pendingChromeOpen || null;
+      if (pendingChrome && !compCmds.some((c) => c.action === "guarded")) {
+        const choice = chromeOpenChoice(message);
+        if (choice) {
+          hsPending.context.pendingChromeOpen = null;
+          const res = await this.runComputerSteps(ctx, [{ action: "open_url", args: { url: pendingChrome.url, mode: choice, browser: "chrome" } }]);
+          const reply = res.reply;
+          await this.memory.addMessage(cid, "assistant", reply, source, { offline: false });
+          this.bus.publish("conversations_changed", {});
+          yield { type: "token", text: reply };
+          yield { type: "done", conversation_id: cid, reply, offline: false, sources: [], computer_control: res.control, helper_prompt: res.helperPrompt };
+          return;
+        }
+        // Any other request cancels the pending question and is handled normally.
+        if (hsPending.context) hsPending.context.pendingChromeOpen = null;
+      }
       if (compCmds.length) {
         const hs = ctx.helperSession;
         const bridge = this.helperBridge;
         const connected = Boolean(bridge && hs && bridge.isConnected(hs));
-        const guardedStep = compCmds.find((c) => c.action === "guarded");
-        let reply;
-        let helperPrompt = false;
-        const control = { action: (guardedStep || compCmds[0]).action, steps: compCmds.length, connected };
-        if (guardedStep) {
-          reply = GUARD_REPLIES[guardedStep.args.kind] || GUARD_REPLIES.delete;
-          control.blocked = guardedStep.args.kind;
-        } else if (connected) {
-          const dev = hs.os === "win" ? "Windows PC" : "Mac";
-          const replies = [];
-          let allOk = true;
-          for (const step of compCmds) {
-            const result = await bridge.dispatch(hs, step, 10000);
-            if (result.ok) {
-              updateHelperContext(hs, step);
-              let stepReply = describeAction(step, hs.os);
-              if (isOutputAction(step.action)) stepReply = result.output ? String(result.output).trim() : describeMacAction(step);
-              else if (step.action === "list_apps") stepReply = result.output ? `Open apps on your ${dev}: ${result.output}.` : `I couldn't see any open apps on your ${dev}.`;
-              if (!(compCmds.length > 1 && step.action === "virtual_display" && /already running/i.test(stepReply))) {
-                replies.push(stepReply);
-              }
-            } else {
-              allOk = false;
-              replies.push(result.error === "timeout"
-                ? "Your computer didn't respond in time. Make sure the JJ-PA Helper window is still open, then try again."
-                : `I couldn't do that on your ${dev}${result.error ? ": " + result.error : "."}`);
-              break;
-            }
-          }
-          reply = replies.join(" ");
-          control.ok = allOk;
+        const askChrome = connected && shouldAskChromeOpen(message, compCmds);
+        let computerPromise;
+        if (askChrome) {
+          if (!hs.context) hs.context = {};
+          const u = compCmds.find((c) => c.action === "open_url");
+          hs.context.pendingChromeOpen = { url: u.args.url, label: u.args.url };
+          computerPromise = Promise.resolve({
+            reply: CHROME_OPEN_QUESTION,
+            helperPrompt: false,
+            control: { action: "open_url", steps: compCmds.length, connected, awaiting_chrome_choice: true },
+          });
         } else {
-          reply = ctx.device === "phone" ? PHONE_NOT_CONNECTED_REPLY : NOT_CONNECTED_REPLY;
-          helperPrompt = ctx.device !== "phone";
+          computerPromise = this.runComputerSteps(ctx, compCmds);
         }
-        await this.memory.addMessage(cid, "assistant", reply, source, { offline: false });
-        this.bus.publish("conversations_changed", {});
-        yield { type: "token", text: reply };
-        yield { type: "done", conversation_id: cid, reply, offline: false, sources: [], computer_control: control, helper_prompt: helperPrompt };
-        return;
+        if (!mixedRest) {
+          const res = await computerPromise;
+          const reply = res.reply;
+          await this.memory.addMessage(cid, "assistant", reply, source, { offline: false });
+          this.bus.publish("conversations_changed", {});
+          yield { type: "token", text: reply };
+          yield { type: "done", conversation_id: cid, reply, offline: false, sources: [], computer_control: res.control, helper_prompt: res.helperPrompt };
+          return;
+        }
+        // Mixed request: the computer action runs immediately while Finder / Fixie / the AI handle the other task in parallel.
+        this.pendingComputer = { cid, promise: computerPromise };
+        message = mixedRest;
       }
 
       this.queue.submit("finder", "search", () => this.finderJob(cid, message, firstTurn));
@@ -304,6 +338,8 @@ export class JJ {
 
       const st = await this.ai.status();
       let reply = "";
+      let control = null;
+      let helperPrompt = false;
       let offline = !st.online;
       let error = null;
 
@@ -329,6 +365,14 @@ export class JJ {
         yield { type: "token", text: reply };
       }
 
+      if (this.pendingComputer && this.pendingComputer.cid === cid) {
+        const pc = this.pendingComputer;
+        this.pendingComputer = null;
+        const cres = await pc.promise;
+        control = cres.control;
+        helperPrompt = cres.helperPrompt;
+        reply = (cres.reply + " " + String(reply || "").trim()).trim();
+      }
       await this.memory.addMessage(cid, "assistant", reply, source, { offline, sources });
       this.queue.submit("fixie", "organise", () => this.fixie.organise(cid));
       this.bus.publish("conversations_changed", {});
@@ -340,10 +384,95 @@ export class JJ {
         model: st.model,
         ai: st,
         sources,
+        ...(control ? { computer_control: control, helper_prompt: helperPrompt } : {}),
       };
     } finally {
       await this.status.end("jj", "reply");
     }
+  }
+
+  /** Execute computer-control steps: independent steps in parallel, simple confirmations answered "Yes.". */
+  async runComputerSteps(ctx, compCmds) {
+    const hs = ctx.helperSession;
+    const bridge = this.helperBridge;
+    const connected = Boolean(bridge && hs && bridge.isConnected(hs));
+    const guardedStep = compCmds.find((c) => c.action === "guarded");
+    let reply;
+    let helperPrompt = false;
+    const control = { action: (guardedStep || compCmds[0]).action, steps: compCmds.length, connected };
+    if (guardedStep) {
+      reply = GUARD_REPLIES[guardedStep.args.kind] || GUARD_REPLIES.delete;
+      control.blocked = guardedStep.args.kind;
+      return { reply, control, helperPrompt };
+    }
+    if (!connected) {
+      reply = ctx.device === "phone" ? PHONE_NOT_CONNECTED_REPLY : NOT_CONNECTED_REPLY;
+      helperPrompt = ctx.device !== "phone";
+      return { reply, control, helperPrompt };
+    }
+    const dev = hs.os === "win" ? "Windows PC" : "Mac";
+    if (!hs.context) hs.context = {};
+    if (!(hs.context.recentOpens instanceof Map)) hs.context.recentOpens = new Map();
+    const recent = hs.context.recentOpens;
+    const runStep = async (step) => {
+      if (step.action === "fullscreen_app" && !step.args.app && hs.context.lastApp) {
+        step = { action: step.action, args: { ...step.args, app: hs.context.lastApp } };
+      }
+      if (step.action === "open_app") {
+        const key = String(step.args.app || "").toLowerCase();
+        const prev = recent.get(key);
+        if (prev && Date.now() - prev < REPEAT_OPEN_MS) {
+          // Same app asked again within 60s (maybe still loading): never launch a second copy; just bring it forward.
+          return { step, ok: true, deduped: true };
+        }
+        recent.set(key, Date.now());
+        const result = await bridge.dispatch(hs, step, 10000);
+        if (!result.ok) recent.delete(key);
+        return { step, ...result };
+      }
+      if (step.action === "close_app") recent.delete(String(step.args.app || "").toLowerCase());
+      const result = await bridge.dispatch(hs, step, 10000);
+      return { step, ...result };
+    };
+    let results;
+    if (canRunInParallel(compCmds)) {
+      control.parallel = true;
+      results = await Promise.all(compCmds.map(runStep));
+    } else {
+      results = [];
+      for (const step of compCmds) {
+        const r = await runStep(step);
+        results.push(r);
+        if (!r.ok) break;
+      }
+    }
+    const replies = [];
+    let allOk = true;
+    let allSimple = true;
+    for (const r of results) {
+      const step = r.step;
+      if (r.ok) {
+        updateHelperContext(hs, step);
+        if (step.action === "open_url" && step.args.mode) hs.context.lastApp = "Google Chrome";
+        if (r.deduped) { replies.push("Opening " + step.args.app + " faster."); allSimple = false; continue; }
+        if (SIMPLE_CONFIRM_ACTIONS.has(step.action)) { replies.push("Yes."); continue; }
+        allSimple = false;
+        let stepReply = describeAction(step, hs.os);
+        if (isOutputAction(step.action)) stepReply = r.output ? String(r.output).trim() : describeMacAction(step);
+        else if (step.action === "list_apps") stepReply = r.output ? "Open apps on your " + dev + ": " + r.output + "." : "I couldn't see any open apps on your " + dev + ".";
+        if (!(compCmds.length > 1 && step.action === "virtual_display" && /already running/i.test(stepReply))) replies.push(stepReply);
+      } else {
+        allOk = false;
+        allSimple = false;
+        replies.push(r.error === "timeout"
+          ? "Your computer didn't respond in time. Make sure the JJ-PA Helper window is still open, then try again."
+          : "I couldn't do that on your " + dev + (r.error ? ": " + r.error : "."));
+      }
+    }
+    if (allOk && allSimple && replies.length) reply = "Yes.";
+    else reply = [...new Set(replies)].join(" ");
+    control.ok = allOk;
+    return { reply, control, helperPrompt };
   }
 
   systemPrompt(cid) {

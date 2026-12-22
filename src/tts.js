@@ -36,6 +36,8 @@ export function cleanSpeechText(text) {
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/\s*[—–―]\s*|\s+-{1,}|^-{1,}(?=\s)|\s-{1,}$/g, ", ")
+    .replace(/\s+,/g, ",")
     .replace(/[*#_>`~|\\]/g, "")
     .replace(/\[AI unavailable\]\s*/gi, "")
     .replace(/[^\w\s.,!?'’-]/g, " ")
