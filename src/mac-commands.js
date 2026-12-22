@@ -325,11 +325,12 @@ export function parseMacCommand(message, ctx = null) {
   }
 
   // Bluetooth
-  if (/\bbluetooth\b/.test(low) || (/\b(?:connect|disconnect)\b/.test(low) && /\b(?:airpods|headphones|speaker|keyboard|mouse|trackpad)\b/.test(low))) {
+  if (/\bbluetooth\b/.test(low) || (/\b(?:connect|disconnect)\b/.test(low) && /\b(?:airpods|headphones|speaker|keyboard|mouse|trackpad|controller|gamepad|dualsense|ipad|jc14)\b/.test(low))) {
     if (/\bsettings\b/.test(low)) return cmd("bluetooth", { op: "open_settings" });
     if (/\b(?:list|what|which|show)\b.*\bdevices\b|\bpaired\b/.test(low)) return cmd("bluetooth", { op: "list_devices" });
-    if ((x = /^(disconnect)\s+(?:my\s+|the\s+)?(.+?)(?:\s+(?:from|over)\s+bluetooth)?$/i.exec(m)) || (x = /^(connect)\s+(?:to\s+)?(?:my\s+|the\s+)?(.+?)(?:\s+(?:with|over|via|through)\s+bluetooth)?$/i.exec(m))) {
-      const device = safeName(x[2]); if (device) return cmd("bluetooth", { op: x[1].toLowerCase(), device });
+    if ((x = /^(disconnect)\s+(?:bluetooth\s+)?(?:(?:from|off)\s+)?(?:my\s+|the\s+)?(.+?)(?:\s+(?:from|over|via)\s+bluetooth)?$/i.exec(m)) || (x = /^(connect)\s+(?:bluetooth\s+)?(?:to\s+)?(?:my\s+|the\s+)?(.+?)(?:\s+(?:with|over|via|through)\s+bluetooth)?$/i.exec(m))) {
+      const cleaned = x[2].replace(/^bluetooth\s+(?:to|from)\s+/i, "").trim();
+      const device = safeName(cleaned); if (device && !/^bluetooth$/i.test(device)) return cmd("bluetooth", { op: x[1].toLowerCase(), device });
     }
     if (/\b(?:turn|switch)\s+(?:off\s+bluetooth|bluetooth\s+off)\b|\bdisable bluetooth\b|\bbluetooth off\b/.test(low)) return cmd("bluetooth", { op: "off" });
     if (/\b(?:turn|switch)\s+(?:on\s+bluetooth|bluetooth\s+on)\b|\benable bluetooth\b|\bbluetooth on\b/.test(low)) return cmd("bluetooth", { op: "on" });

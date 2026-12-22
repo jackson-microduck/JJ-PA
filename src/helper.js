@@ -39,6 +39,11 @@ export function validateCommand(cmd) {
     const host = sanitizeHost(a.host || a.url);
     return host ? { action: cmd.action, args: { host } } : null;
   }
+  if (cmd.action === "open_finder") {
+    if (!a.folder) return { action: cmd.action, args: {} };
+    const folder = FINDER_FOLDER_MAP[String(a.folder).trim().toLowerCase()];
+    return folder ? { action: cmd.action, args: { folder } } : null;
+  }
   if (cmd.action === "fullscreen_app") {
     const value = !(a.value === false || a.value === "false" || a.value === "off");
     let app = a.app == null || a.app === "" || /^(?:it|that|this|front|frontmost)$/i.test(String(a.app)) ? "" : sanitizeAppName(a.app);
@@ -71,6 +76,47 @@ const SPECIAL_APPS = {
   roblox: "Roblox",
   imessage: "Messages", imessages: "Messages", "i message": "Messages", "i messages": "Messages",
   "text messages": "Messages", "apple messages": "Messages", message: "Messages",
+  // MacBook Neo installed app bundle names & voice aliases
+  "bambu studio": "BambuStudio", "bamboo studio": "BambuStudio", bambustudio: "BambuStudio", "bamboo slicer": "BambuStudio",
+  "bambu handy": "Bambu Handy", "bamboo handy": "Bambu Handy", bambuhandy: "Bambu Handy",
+  capcut: "CapCut", "cap cut": "CapCut",
+  "roblox studio": "RobloxStudio", robloxstudio: "RobloxStudio",
+  liftoff: "Liftoff Micro Drones", "lift off": "Liftoff Micro Drones", "micro drones": "Liftoff Micro Drones",
+  "liftoff micro drones": "Liftoff Micro Drones", "lift off micro drones": "Liftoff Micro Drones",
+  "find my": "FindMy", findmy: "FindMy",
+  "voice memos": "VoiceMemos", voicememos: "VoiceMemos", "voice memo": "VoiceMemos",
+  "crazy kick": "Crazy Kick!", "crazy kick!": "Crazy Kick!",
+  "tower war": "Tower War", "tower wars": "Tower War",
+  duckduckgo: "DuckDuckGo", "duck duck go": "DuckDuckGo", "duck duck": "DuckDuckGo",
+  "iphone mirroring": "iPhone Mirroring",
+  "quick time": "QuickTime Player", "quicktime player": "QuickTime Player", "quick time player": "QuickTime Player",
+  imovie: "iMovie", "i movie": "iMovie",
+  "jj-pa": "JJ-PA", "jj pa": "JJ-PA", jjpa: "JJ-PA",
+  tv: "TV", "apple tv": "TV",
+  "airport utility": "AirPort Utility",
+  "audio midi setup": "Audio MIDI Setup",
+  "colorsync utility": "ColorSync Utility",
+  "voiceover utility": "VoiceOver Utility", "voice over utility": "VoiceOver Utility",
+  "siri ai": "Siri AI",
+  ollama: "Ollama", blender: "Blender", canva: "Canva", steam: "Steam", passwords: "Passwords",
+  freeform: "Freeform", journal: "Journal", magnifier: "Magnifier", "image playground": "Image Playground",
+  "photo booth": "Photo Booth", podcasts: "Podcasts", books: "Books", clock: "Clock", contacts: "Contacts",
+  dictionary: "Dictionary", home: "Home", news: "News", phone: "Phone", shortcuts: "Shortcuts",
+  stickies: "Stickies", stocks: "Stocks", tips: "Tips", console: "Console", "disk utility": "Disk Utility",
+  "font book": "Font Book", grapher: "Grapher", "image capture": "Image Capture",
+  "mission control": "Mission Control", "print center": "Print Center", "screen sharing": "Screen Sharing",
+  "script editor": "Script Editor", "system information": "System Information", "time machine": "Time Machine",
+};
+
+const FINDER_FOLDER_MAP = {
+  desktop: "Desktop",
+  documents: "Documents",
+  downloads: "Downloads",
+  "jj memory": "JJ Memory",
+  movies: "Movies",
+  music: "Music",
+  pictures: "Pictures",
+  home: "Home",
 };
 
 /** Sites Todd names by a short word: "chess" means chess.com (never Apple's Chess.app). */
@@ -311,6 +357,11 @@ function parseSingleCommand(message, ctx = null) {
   if (/^(?:open|launch|show)\s+(?:the\s+|my\s+)?(?:finder|file explorer|explorer)\s*[.!]?$/i.test(low)) {
     return { action: "open_finder", args: {} };
   }
+  if ((x = /^(?:open|show|pull up)\s+(?:up\s+)?(?:the\s+|my\s+)?(downloads|desktop|documents|jj\s+memory|pictures|movies)(?:\s+folder)?\s*[.!?]*$/i.exec(low))
+    || (x = /^(?:open|show|pull up)\s+(?:up\s+)?(?:the\s+|my\s+)?(music|home)\s+folder\s*[.!?]*$/i.exec(low))) {
+    const folder = FINDER_FOLDER_MAP[x[1].replace(/\s+/g, " ").toLowerCase()];
+    if (folder) return { action: "open_finder", args: { folder } };
+  }
   if (/^(?:open|go to|launch|play|watch|pull up)\s+(?:the\s+)?you\s*tube(?:\.com)?\s*$/i.test(m)) {
     return withMode({ action: "open_url", args: { url: "https://www.youtube.com/" } }, hints);
   }
@@ -325,7 +376,7 @@ function parseSingleCommand(message, ctx = null) {
   if ((x = /^(?:open|launch|start|pull up|bring up)\s+(?:up\s+)?(?:the\s+|my\s+)?(.{1,60}?)\s*[.!?]*$/i.exec(m))) {
     const target = x[1].trim();
     if (/^(?:a\s+)?(?:new\s+)?(?:chat|conversation)\b/i.test(target)) return null;
-    if (/^(?:settings|camera|microphone|mic|voice|sidebar|menu|up)\b/i.test(target)) return null;
+    if (/^(?:settings|camera|microphone|mic|sidebar|menu|up)\b/i.test(target) || /^voice(?:\s+(?:mode|chat|call|settings|panel))?$/i.test(target)) return null;
     if (/\b(?:file|document|door|mind|heart|conversation)\b/i.test(target)) return null;
     // "open <something> on Google / in Chrome": a site or a Google search.
     if (hints.chrome) {
@@ -404,7 +455,7 @@ export function describeAction(cmd, osName) {
   switch (cmd.action) {
     case "open_app": return "Opened " + a.app + " on your " + dev + ".";
     case "open_url": return "Opened " + a.url.replace(/^https?:\/\//, "").replace(/\/$/, "") + " on your " + dev + ".";
-    case "open_finder": return osName === "win" ? "Opened File Explorer on your Windows PC." : "Opened Finder on your " + dev + ".";
+    case "open_finder": return a.folder ? "Opened " + a.folder + " in Finder on your " + dev + "." : (osName === "win" ? "Opened File Explorer on your Windows PC." : "Opened Finder on your " + dev + ".");
     case "close_app": return "Closed " + a.app + " on your " + dev + ".";
     case "close_url": return "Closed the " + a.host + " tab on your " + dev + ".";
     case "fullscreen_app": return (a.value === false ? "Exited full screen" : "Made " + (a.app || "it") + " full screen") + " on your " + dev + ".";
@@ -1597,7 +1648,13 @@ OSA
           open "$url" 2>/dev/null || { ok=false; err="Could not open the link"; }
         fi
       else ok=false; err="Invalid link"; fi ;;
-    open_finder) open -a Finder 2>/dev/null || { ok=false; err="Could not open Finder"; } ;;
+    open_finder)
+      local fld; fld="$(aget "$args" folder)"
+      case "$fld" in
+        Desktop|Documents|Downloads|Movies|Music|Pictures) open "$HOME/$fld" 2>/dev/null || { ok=false; err="Could not open $fld"; } ;;
+        "JJ Memory") open "$HOME/JJ Memory" 2>/dev/null || open -a Finder 2>/dev/null || { ok=false; err="Could not open JJ Memory"; } ;;
+        *) open -a Finder 2>/dev/null || { ok=false; err="Could not open Finder"; } ;;
+      esac ;;
     volume)
       local mode level; mode="$(aget "$args" mode)"; level="$(aget "$args" level)"
       case "$mode" in
