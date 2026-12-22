@@ -19,18 +19,18 @@ vm.runInNewContext(read("public/jjvoice.js"), sandbox);
 const JV = sandbox.JJVoice;
 
 describe("JJ-PA v2.2 version and cleanup", () => {
-  it("reports version 2.2 everywhere and uses only the JJ-PA name", async () => {
-    assert.equal(APP_VERSION, "2.2");
-    assert.equal(JSON.parse(read("package.json")).version, "2.2.0");
-    assert.match(read("public/index.html"), /<title>JJ-PA v2\.2<\/title>/);
-    assert.match(read("README.md"), /JJ-PA v2\.2/);
+  it("reports version 2.6 everywhere and uses only the JJ-PA name", async () => {
+    assert.equal(APP_VERSION, "2.6");
+    assert.equal(JSON.parse(read("package.json")).version, "2.6.0");
+    assert.match(read("public/index.html"), /<title>JJ-PA v2\.6<\/title>/);
+    assert.match(read("README.md"), /JJ-PA v2\.6/);
     const ctx = await withServer();
     try {
       const h = await (await fetch(`${ctx.base}/api/health`)).json();
-      assert.equal(h.version, "2.2");
+      assert.equal(h.version, "2.6");
       assert.equal(h.app, "JJ-PA");
       const s = await (await fetch(`${ctx.base}/api/status`)).json();
-      assert.equal(s.version, "2.2");
+      assert.equal(s.version, "2.6");
       assert.deepEqual(s.voice.presets.map((p) => p.label), ["J.A.R.V.I.S.", "Kepler"]);
     } finally { await ctx.close(); }
     for (const f of ["public/index.html", "public/app.js", "public/voices.js", "render.yaml", "package.json", "README.md", "src/config.js"]) {
@@ -197,7 +197,9 @@ describe("JJ-PA v2.2 camera vision", () => {
     assert.match(html, /\/jjvoice\.js/);
     assert.match(app, /facingMode: "environment"/);
     assert.match(app, /\/api\/vision/);
-    for (const t of ["look at this", "what is this", "check my camera", "what am I holding"]) assert.equal(JV.isVisionTrigger(t), true, t);
+    assert.match(app, /toDataURL\("image\/jpeg", 0\.7\)/);
+    assert.match(app, /Math\.min\(768/);
+    for (const t of ["look at this", "what is this", "check my camera", "what am I holding", "look through my camera"]) assert.equal(JV.isVisionTrigger(t), true, t);
   });
 });
 

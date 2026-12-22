@@ -241,6 +241,7 @@
     }
     // v2.2 camera vision voice/text trigger ("Hey JJ, look at this", "what am I holding", etc.)
     if (!opts.skipVision && JV && JV.isVisionTrigger(text) && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      warmCamera();
       const snap = await captureCameraSnapshot(false);
       if (snap) return await sendVision(text, snap, source);
       if (source === "voice") toast("Camera unavailable. Check camera permissions for this site.");
@@ -1791,16 +1792,29 @@
     enableMic({ silent: true }).then((ok) => {
       if (!ok && !state.micOn && !state.micBlocked) armGestureFallback();
     });
+    warmCamera();
   }
   // ---------------- v2.2 camera vision ("Hey JJ, look at this")
+  const CAM_CONSTRAINTS = { video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } }, audio: false };
   async function openCameraStream() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
     try {
       // Rear camera on phones; the FaceTime camera on a MacBook.
-      return await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      return await navigator.mediaDevices.getUserMedia(CAM_CONSTRAINTS);
     } catch (e) {
       try { return await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); } catch (e2) { return null; }
     }
+  }
+
+  async function warmCamera() {
+    if (state.camStream || state.camWarm) return state.camStream || state.camWarm;
+    try {
+      const perm = navigator.permissions && navigator.permissions.query ? await navigator.permissions.query({ name: "camera" }).catch(() => null) : null;
+      if (perm && perm.state !== "granted") return null;
+    } catch (e) { /* Safari may not expose camera permission state */ }
+    const stream = await openCameraStream();
+    if (stream) state.camWarm = stream;
+    return stream;
   }
 
   function stopCameraStream() {
@@ -1812,11 +1826,12 @@
   }
 
   async function captureCameraSnapshot(keepOpen) {
-    let stream = keepOpen ? state.camStream : null;
+    let stream = keepOpen ? state.camStream : (state.camWarm || state.camStream);
     let tempStream = null;
     if (!stream) {
       tempStream = await openCameraStream();
       stream = tempStream;
+      if (stream) state.camWarm = stream;
     }
     if (!stream) return null;
     try {
@@ -1826,20 +1841,24 @@
       if (vid.srcObject !== stream) vid.srcObject = stream;
       await vid.play().catch(() => {});
       const t0 = Date.now();
-      while ((vid.readyState < 2 || !vid.videoWidth) && Date.now() - t0 < 2500) {
-        await new Promise((res) => setTimeout(res, 80));
+      while ((vid.readyState < 2 || !vid.videoWidth) && Date.now() - t0 < 1200) {
+        await new Promise((res) => requestAnimationFrame(res));
       }
-      await new Promise((res) => setTimeout(res, 150));   // let auto-exposure settle
-      const w = Math.min(1024, vid.videoWidth || 640);
+      if (!vid.videoWidth) await new Promise((res) => setTimeout(res, 40));
+      const w = Math.min(768, vid.videoWidth || 640);
       const h = Math.round(w * ((vid.videoHeight || 480) / (vid.videoWidth || 640)));
       const canvas = $("cameraCanvas") || document.createElement("canvas");
       canvas.width = w; canvas.height = h;
-      canvas.getContext("2d").drawImage(vid, 0, 0, w, h);
-      return canvas.toDataURL("image/jpeg", 0.82);
+      const ctx2d = canvas.getContext("2d", { alpha: false });
+      ctx2d.drawImage(vid, 0, 0, w, h);
+      return canvas.toDataURL("image/jpeg", 0.7);
     } catch (e) {
       return null;
     } finally {
-      if (tempStream) { try { tempStream.getTracks().forEach((t) => t.stop()); } catch (e) {} }
+      if (tempStream && !keepOpen) {
+        // Keep a warm stream so the next "look at this" skips camera startup.
+        state.camWarm = tempStream;
+      }
     }
   }
 

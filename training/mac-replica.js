@@ -112,6 +112,18 @@ export class MacReplica {
       ],
       currentDraft: null,
       sentMessages: [],
+      contacts: ["Mom", "Dad", "Alex", "Sam", "Jordan"],
+    };
+
+    this.scroll = { x: 0, y: 0 };
+    this.lastClick = null;
+    this.bambu = {
+      open: false,
+      file: null,
+      sliced: false,
+      printing: false,
+      printer: "Waffles",
+      printerModel: "Bambu Lab P1S",
     };
 
     // Running apps & windows
@@ -561,11 +573,94 @@ export class MacReplica {
         return { ok: true, output: "Opened Control Nearby Devices." };
       }
 
+      case "chrome_tab": {
+        this._ensureAppRunning("Google Chrome", "main");
+        if (!this.chrome.windows.length) this.chrome.windows.push({ id: "chrome-win-1", display: "main", tabs: [] });
+        const win = this.chrome.windows[this.chrome.windows.length - 1];
+        if (!win.tabs.length) win.tabs.push({ url: "https://jj-pa.onrender.com/", title: "JJ-PA", active: true });
+        const idx = Math.max(0, win.tabs.findIndex((t) => t.active));
+        if (a.op === "close") {
+          const tab = win.tabs[idx];
+          if (tab && /jj-pa/.test(tab.url)) return { ok: false, error: "Refusing to close the JJ-PA tab" };
+          win.tabs.splice(idx, 1);
+          if (!win.tabs.length) win.tabs.push({ url: "chrome://newtab", title: "New Tab", active: true });
+          else win.tabs[Math.min(idx, win.tabs.length - 1)].active = true;
+          return { ok: true, output: "Closed the current Chrome tab." };
+        }
+        if (a.op === "next" || a.op === "prev") {
+          const n = win.tabs.length;
+          const next = a.op === "next" ? (idx + 1) % n : (idx - 1 + n) % n;
+          win.tabs.forEach((t, i) => { t.active = i === next; });
+          return { ok: true, output: `Switched to tab ${win.tabs[next].title || win.tabs[next].url}` };
+        }
+        if (a.op === "switch") {
+          const q = String(a.query || "").toLowerCase();
+          const hit = win.tabs.find((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
+          if (!hit) return { ok: false, error: `No Chrome tab matching ${a.query}` };
+          win.tabs.forEach((t) => { t.active = t === hit; });
+          return { ok: true, output: `Switched to ${hit.title || hit.url}` };
+        }
+        win.tabs.forEach((t) => { t.active = false; });
+        win.tabs.push({ url: "chrome://newtab", title: "New Tab", active: true });
+        return { ok: true, output: "Opened a new Chrome tab." };
+      }
+
+      case "screen": {
+        if (a.op === "switch") {
+          const resolved = this.resolveInstalledApp(a.app) || a.app;
+          this._ensureAppRunning(resolved, resolved === "JJ-PA" ? "builtin" : "main");
+          return { ok: true, output: `Switched to ${resolved}.` };
+        }
+        if (a.op === "scroll") {
+          const amt = Number(a.amount) || 3;
+          if (a.direction === "up") this.scroll.y = Math.max(0, this.scroll.y - amt * 80);
+          else if (a.direction === "down") this.scroll.y += amt * 80;
+          else if (a.direction === "left") this.scroll.x = Math.max(0, this.scroll.x - amt * 80);
+          else this.scroll.x += amt * 80;
+          return { ok: true, output: `Scrolled ${a.direction}.` };
+        }
+        if (a.op === "click") {
+          this.lastClick = a.target;
+          return { ok: true, output: `Clicked ${a.target}.` };
+        }
+        this.screenshots.push("screen-look");
+        return { ok: true, output: `Frontmost app: ${this.frontmostApp}. Scroll ${this.scroll.x},${this.scroll.y}.` };
+      }
+
+      case "bambu": {
+        this._ensureAppRunning("BambuStudio", "main");
+        this.bambu.open = true;
+        if (a.op === "open_file") {
+          this.bambu.file = a.file || "latest.stl";
+          this.bambu.sliced = false;
+          this.bambu.printing = false;
+          return { ok: true, output: `Opened ${this.bambu.file} in Bambu Studio.` };
+        }
+        if (a.op === "slice") {
+          if (!this.bambu.file) this.bambu.file = "latest.stl";
+          this.bambu.sliced = true;
+          return { ok: true, output: "Sliced the current plate in Bambu Studio." };
+        }
+        if (a.op === "print") {
+          if (!a.confirm) return { ok: false, error: "Print requires explicit confirmation" };
+          if (!this.bambu.sliced) this.bambu.sliced = true;
+          this.bambu.printing = true;
+          return { ok: true, output: "Started the print on Waffles (Bambu Lab P1S)." };
+        }
+        if (a.op === "status") {
+          return { ok: true, output: `Bambu Studio ${this.bambu.open ? "running" : "idle"}; file=${this.bambu.file || "none"}; sliced=${this.bambu.sliced}; printing=${this.bambu.printing}; printer=Waffles.` };
+        }
+        return { ok: true, output: "Opened Bambu Studio." };
+      }
+
       case "messages": {
         this._ensureAppRunning("Messages", "main");
         if (a.op === "draft") {
-          this.messagesState.currentDraft = { to: a.to, body: a.body };
-          return { ok: true, output: `Drafted message to ${a.to}: "${a.body}" (not sent).` };
+          const contacts = this.messagesState.contacts || [];
+          const hit = contacts.find((c) => c.toLowerCase() === String(a.to || "").toLowerCase());
+          const to = hit || a.to;
+          this.messagesState.currentDraft = { to, body: a.body };
+          return { ok: true, output: `Drafted message to ${to}: "${a.body}" (not sent).` };
         }
         if (a.op === "send") {
           if (!a.explicit_send) return { ok: false, error: "Blocked unasked send" };

@@ -63,6 +63,9 @@ export function defaultMacState(overrides = {}) {
     notifications: [],
     screenshots: [],
     openedUrls: [],
+    chromeTabs: [{ url: "https://jj-pa.onrender.com/", title: "JJ-PA", active: true }],
+    bambu: { open: false, file: null, sliced: false, printing: false, printer: "Waffles" },
+    screen: { frontmost: "Google Chrome", scrollY: 0, lastClick: null },
     openedPanes: [],
     shortcuts: ["Good Morning", "Do Not Disturb", "School Focus", "3D Print Ready"],
     shortcutsRun: [],
@@ -91,6 +94,8 @@ export function createMacTrainingRoom(overrides = {}) {
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(pyDir, { recursive: true });
   fs.mkdirSync(path.join(homeDir, "Desktop"), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, "Downloads"), { recursive: true });
+  fs.writeFileSync(path.join(homeDir, "Downloads", "jj_box_40x40x20mm.stl"), "solid jj\\nendsolid jj\\n");
   const statePath = path.join(dir, "state.json");
   fs.writeFileSync(statePath, JSON.stringify(defaultMacState(overrides), null, 2));
   fs.copyFileSync(QUARTZ_SRC, path.join(pyDir, "Quartz.py"));

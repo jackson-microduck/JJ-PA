@@ -114,7 +114,7 @@
     return false;
   }
 
-  const VISION_TRIGGER = /\b(?:look at this|look at that|what is this|what'?s this|what am i holding|what do you see|check my camera|see this|take a look at this|can you see this|show you something)\b/i;
+  const VISION_TRIGGER = /\b(?:look at this|look at that|what is this|what'?s this|what am i holding|what do you see|check my camera|see this|take a look at this|can you see this|show you something|look through (?:the |my )?camera|use (?:the |my )?camera)\b/i;
   function isVisionTrigger(text) {
     return VISION_TRIGGER.test(cleanTranscript(text));
   }

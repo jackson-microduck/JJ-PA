@@ -74,6 +74,11 @@ function updateHelperContext(hs, step) {
   } else if (step.action === "messages") {
     if (a.op === "draft" && a.to) c.lastDraftTo = a.to;
     if (a.op === "send") c.lastDraftTo = null;
+  } else if (step.action === "screen" && a.app) {
+    c.lastApp = a.app;
+  } else if (step.action === "bambu") {
+    c.lastApp = "BambuStudio";
+    if (a.file) c.lastBambuFile = a.file;
   } else if (step.action === "bluetooth") {
     c.lastToggle = "bluetooth";
     if (a.device) c.lastBluetoothDevice = a.device;
@@ -458,7 +463,7 @@ export class JJ {
         if (SIMPLE_CONFIRM_ACTIONS.has(step.action)) { replies.push("Yes."); continue; }
         allSimple = false;
         let stepReply = describeAction(step, hs.os);
-        if (isOutputAction(step.action)) stepReply = r.output ? String(r.output).trim() : describeMacAction(step);
+        if (isOutputAction(step.action) || step.action === "screen" || step.action === "bambu") stepReply = r.output ? String(r.output).trim() : (isOutputAction(step.action) ? describeMacAction(step) : describeAction(step, hs.os));
         else if (step.action === "list_apps") stepReply = r.output ? "Open apps on your " + dev + ": " + r.output + "." : "I couldn't see any open apps on your " + dev + ".";
         if (!(compCmds.length > 1 && step.action === "virtual_display" && /already running/i.test(stepReply))) replies.push(stepReply);
       } else {

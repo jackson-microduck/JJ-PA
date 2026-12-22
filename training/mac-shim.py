@@ -160,8 +160,22 @@ if CMD == "open":
         app = ARGS[1]
         if app == "NonExistentAppXYZ":
             save(st); sys.exit(1)
-        w = ensure_app(app)
+        extra = ARGS[2] if len(ARGS) >= 3 else ""
+        w = ensure_app(app, extra or None)
         set_front(app)
+        st.setdefault("screen", {})["frontmost"] = app
+        if extra.startswith("http://") or extra.startswith("https://") or extra.startswith("chrome://"):
+            st.setdefault("openedUrls", []).append(extra)
+            tabs = st.setdefault("chromeTabs", [{"url": "https://jj-pa.onrender.com/", "title": "JJ-PA", "active": True}])
+            for t in tabs: t["active"] = False
+            tabs.append({"url": extra, "title": extra, "active": True})
+        if extra.lower().endswith((".stl", ".3mf")) or app in ("BambuStudio", "Bambu Studio"):
+            st.setdefault("bambu", {"open": False, "file": None, "sliced": False, "printing": False, "printer": "Waffles"})
+            st["bambu"]["open"] = True
+            if extra:
+                st["bambu"]["file"] = os.path.basename(extra)
+                st["bambu"]["sliced"] = False
+                st["bambu"]["printing"] = False
         if app == "iPhone Mirroring":
             st["iphoneMirroring"]["running"] = True
             st["iphoneMirroring"]["displayId"] = w["displayId"]
@@ -176,6 +190,13 @@ if CMD == "open":
         st["openedUrls"].append(target)
         w = ensure_app("Safari", target)
         set_front("Safari")
+        save(st); sys.exit(0)
+    if target.lower().endswith((".stl", ".3mf")):
+        st.setdefault("bambu", {"open": False, "file": None, "sliced": False, "printing": False, "printer": "Waffles"})
+        st["bambu"]["open"] = True
+        st["bambu"]["file"] = os.path.basename(target)
+        ensure_app("BambuStudio", os.path.basename(target))
+        set_front("BambuStudio")
         save(st); sys.exit(0)
     if "iPhone Mirroring" in target:
         ensure_app("iPhone Mirroring")
@@ -490,13 +511,90 @@ if CMD == "osascript":
                 print("ok"); save(st); sys.exit(0)
             print("nomenu"); save(st); sys.exit(0)
 
+    if 'tell application "Google Chrome"' in script or "Google Chrome" in script:
+        tabs = st.setdefault("chromeTabs", [{"url": "https://jj-pa.onrender.com/", "title": "JJ-PA", "active": True}])
+        ensure_app("Google Chrome")
+        set_front("Google Chrome")
+        if "close active tab" in script:
+            idx = next((i for i, t in enumerate(tabs) if t.get("active")), len(tabs) - 1)
+            if tabs and "jj-pa" not in str(tabs[idx].get("url", "")):
+                tabs.pop(idx)
+            if not tabs:
+                tabs.append({"url": "chrome://newtab", "title": "New Tab", "active": True})
+            else:
+                for t in tabs: t["active"] = False
+                tabs[min(idx, len(tabs) - 1)]["active"] = True
+            print("ok"); save(st); sys.exit(0)
+        if "make new tab" in script:
+            url = argv[0] if argv else "chrome://newtab"
+            for t in tabs: t["active"] = False
+            tabs.append({"url": url, "title": url, "active": True})
+            if url.startswith("http"):
+                st.setdefault("openedUrls", []).append(url)
+            print("ok"); save(st); sys.exit(0)
+        if "active tab index" in script or "title of t contains" in script:
+            q = (argv[0] if argv else "").lower()
+            hit = next((t for t in tabs if q in str(t.get("title", "")).lower() or q in str(t.get("url", "")).lower()), None)
+            if not hit:
+                print("missing"); save(st); sys.exit(0)
+            for t in tabs: t["active"] = False
+            hit["active"] = True
+            print("ok"); save(st); sys.exit(0)
+        if "close tab" in script and argv:
+            host = argv[0].lower()
+            before = len(tabs)
+            keep = [t for t in tabs if host not in str(t.get("url", "")).lower() or "jj-pa" in str(t.get("url", "")).lower()]
+            st["chromeTabs"] = keep or [{"url": "https://jj-pa.onrender.com/", "title": "JJ-PA", "active": True}]
+            print(str(before - len(st["chromeTabs"]))); save(st); sys.exit(0)
+
+    if "keystroke" in script and ("shift down" in script) and ("]" in script or "[" in script):
+        tabs = st.setdefault("chromeTabs", [{"url": "https://jj-pa.onrender.com/", "title": "JJ-PA", "active": True}])
+        idx = next((i for i, t in enumerate(tabs) if t.get("active")), 0)
+        nxt = (idx + 1) % len(tabs) if "]" in script else (idx - 1) % len(tabs)
+        for t in tabs: t["active"] = False
+        tabs[nxt]["active"] = True
+        save(st); sys.exit(0)
+
+    if "key code 121" in script or "key code 116" in script or "key code 123" in script or "key code 124" in script:
+        scr = st.setdefault("screen", {"frontmost": "Google Chrome", "scrollY": 0, "lastClick": None})
+        if "key code 121" in script: scr["scrollY"] = int(scr.get("scrollY") or 0) + 240
+        elif "key code 116" in script: scr["scrollY"] = max(0, int(scr.get("scrollY") or 0) - 240)
+        save(st); sys.exit(0)
+
+    if "whose name contains want" in script or "description contains want" in script:
+        want = argv[0] if argv else ""
+        st.setdefault("screen", {})["lastClick"] = want
+        print("ok"); save(st); sys.exit(0)
+
+    if 'tell application "BambuStudio"' in script or "BambuStudio" in script:
+        b = st.setdefault("bambu", {"open": False, "file": None, "sliced": False, "printing": False, "printer": "Waffles"})
+        b["open"] = True
+        ensure_app("BambuStudio")
+        set_front("BambuStudio")
+        save(st); sys.exit(0)
+
+    if "keystroke \"r\" using command down" in script or 'keystroke "r" using command down' in script:
+        b = st.setdefault("bambu", {"open": True, "file": "latest.stl", "sliced": False, "printing": False, "printer": "Waffles"})
+        b["open"] = True
+        b["sliced"] = True
+        save(st); sys.exit(0)
+
+    if "keystroke \"p\" using {command down, shift down}" in script or 'keystroke "p" using {command down, shift down}' in script:
+        b = st.setdefault("bambu", {"open": True, "file": "latest.stl", "sliced": True, "printing": False, "printer": "Waffles"})
+        b["open"] = True
+        b["sliced"] = True
+        b["printing"] = True
+        save(st); sys.exit(0)
+
     if "-- JJ_MESSAGES_DRAFT" in script:
         if not st.get("accessibilityAllowed", True):
             print("not allowed assistive access", file=sys.stderr); save(st); sys.exit(1)
         ensure_app("Messages", "Messages")
         to = argv[0] if len(argv) >= 1 else ""
         body = argv[1] if len(argv) >= 2 else ""
-        st["messages"]["draft"] = {"to": to, "body": body, "sent": False}
+        contacts = st.get("messages", {}).get("contacts") or []
+        hit = next((c for c in contacts if c.lower() == to.lower()), None)
+        st["messages"]["draft"] = {"to": hit or to, "body": body, "sent": False}
         print("drafted"); save(st); sys.exit(0)
 
     if "-- JJ_MESSAGES_SEND" in script:
