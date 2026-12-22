@@ -203,7 +203,7 @@ export async function createApp(options = {}) {
   app.get("/api/tinkercad/stl/:id", (req, res) => {
     const item = getStoredStl(req.params.id);
     if (!item) return res.status(404).json({ error: "STL not found" });
-    res.setHeader("Content-Type", "model/stl; charset=utf-8");
+    res.setHeader("Content-Type", item.mime || "model/stl; charset=utf-8");
     res.setHeader("Content-Disposition", 'attachment; filename="' + item.filename + '"');
     res.send(item.stl);
   });

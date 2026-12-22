@@ -2,7 +2,7 @@
 
 import { SYSTEM_PROMPT } from "./config.js";
 import { cleanTranscript } from "./transcript.js";
-import { parseTinkercadRequest, buildAndVerifyDesign, formatDesignReply } from "./tinkercad.js";
+import { route3dRequest, delegate3dWork } from "./sidebots.js";
 import { NO_VISION_REPLY } from "./vision.js";
 import { nowIso } from "./ids.js";
 import { conversationTopicText, isCompletelyOffTopic, offTopicLimitMs } from "./topic.js";
@@ -243,18 +243,21 @@ export class JJ {
         return;
       }
 
-      // Tinkercad 3D measurement & design engine (build, measure with Ruler, self-correct <=0.05mm, export STL).
+      // 3D / Tinkercad / replica / STL work is delegated to the hidden 3D side bots.
       if (!this.designByConv) this.designByConv = new Map();
       const prevDesign = this.designByConv.get(cid) || null;
-      const cadSpec = parseTinkercadRequest(message, prevDesign);
-      if (cadSpec) {
-        const cadRes = buildAndVerifyDesign(cadSpec);
-        this.designByConv.set(cid, cadRes.spec);
-        const reply = formatDesignReply(cadRes);
+      const job3d = route3dRequest(message, prevDesign);
+      if (job3d) {
+        const built = delegate3dWork(job3d);
+        if (job3d.type === "parametric" && built.cadRes) this.designByConv.set(cid, built.cadRes.spec);
+        const reply = built.reply;
         await this.memory.addMessage(cid, "assistant", reply, source, { offline: false });
         this.bus.publish("conversations_changed", {});
         yield { type: "token", text: reply };
-        yield { type: "done", conversation_id: cid, reply, offline: false, sources: [], tinkercad: { spec: cadRes.spec, measure: cadRes.measure, fullMeasure: cadRes.fullMeasure, maxErrorMm: cadRes.maxErrorMm, stlUrl: cadRes.stlUrl, triangles: cadRes.triangles, stlCheck: cadRes.stlCheck } };
+        const extra = job3d.type === "replica"
+          ? { replica: { shape: built.replica.shape, bot: built.replica.bot, check: built.replica.check, bodyUrl: built.replica.bodyUrl, eyesUrl: built.replica.eyesUrl, threeMfUrl: built.replica.threeMfUrl }, sidebots: built.assigned }
+          : { tinkercad: { spec: built.cadRes.spec, measure: built.cadRes.measure, fullMeasure: built.cadRes.fullMeasure, maxErrorMm: built.cadRes.maxErrorMm, stlUrl: built.cadRes.stlUrl, triangles: built.cadRes.triangles, stlCheck: built.cadRes.stlCheck }, sidebots: built.assigned };
+        yield { type: "done", conversation_id: cid, reply, offline: false, sources: [], ...extra };
         return;
       }
 
