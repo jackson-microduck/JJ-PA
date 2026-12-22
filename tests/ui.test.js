@@ -105,6 +105,14 @@ describe("frontend orb and zero idle polling", () => {
     assert.match(js, /alnumCount\(text\) < 2/);
   });
 
+  it("offers a Download Mac App button in the computer-control popup", () => {
+    assert.match(html, /id="helperMacAppBtn"/);
+    assert.match(html, />Download Mac App</);
+    assert.match(html, /href="\/api\/helper\/mac-app"/);
+    assert.match(js, /\/api\/helper\/mac-app/);
+    assert.match(css, /\.helper-popup-actions/);
+  });
+
   it("filters echo while JJ speaks and allows echo-safe barge-in", () => {
     assert.match(js, /recognition\.abort\(\)/);
     assert.match(js, /classifyEcho/);

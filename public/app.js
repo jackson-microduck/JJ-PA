@@ -1954,6 +1954,7 @@
     const popup = $("helperPopup"), pill = $("helperPill"), pillText = $("helperPillText");
     if (!popup || !pill) return;
     const dl = $("helperDownloadBtn"), sw = $("helperOsSwitch"), hint = $("helperHint");
+    const macApp = $("helperMacAppBtn"), popupCopy = $("helperPopupCopy");
     const connRow = $("helperConnectedRow"), connText = $("helperConnectedText");
     const ua = navigator.userAgent || "";
     const isPhone = () => document.body.dataset.device === "phone" || document.documentElement.dataset.device === "phone" || /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(ua);
@@ -1966,6 +1967,17 @@
       dl.textContent = os === "win" ? "Download for Windows" : "Download for Mac";
       dl.href = "/api/helper/download?os=" + os + (token ? "&token=" + encodeURIComponent(token) : "");
       sw.textContent = os === "win" ? "Download for Mac instead" : "Download for Windows instead";
+      if (macApp) {
+        macApp.hidden = os !== "mac";
+        macApp.href = "/api/helper/mac-app" + (token ? "?token=" + encodeURIComponent(token) : "");
+      }
+      if (popupCopy) {
+        popupCopy.textContent = os === "win"
+          ? "Download the tiny JJ-PA Helper, open it once, and approve permission."
+          : "Download the Mac App for a Dock icon, or the tiny Helper. Open it once and approve permission.";
+      }
+      dl.classList.toggle("primary", os === "win");
+      if (macApp) macApp.classList.toggle("primary", os === "mac");
     }
     function render() {
       if (!isDesktopOS()) { popup.hidden = true; pill.hidden = true; return; }
@@ -2024,7 +2036,14 @@
         : "Open JJ-PA-Helper.command from your Downloads. If macOS blocks it, right-click it and choose Open.";
       startWaitPoll();
     });
-    sw.addEventListener("click", (e) => { e.preventDefault(); os = os === "win" ? "mac" : "win"; renderOs(); });
+    if (macApp) {
+      macApp.addEventListener("click", () => {
+        hint.hidden = false;
+        hint.textContent = "Unzip JJ-PA-Mac.zip, then open JJ-PA.app. It installs in Applications, adds one Dock icon, and connects Mac control. If macOS blocks it, right-click and choose Open.";
+        startWaitPoll();
+      });
+    }
+    sw.addEventListener("click", (e) => { e.preventDefault(); os = os === "win" ? "mac" : "win"; if (hint) hint.hidden = true; renderOs(); });
     $("helperDismissBtn").addEventListener("click", () => hide(true));
     $("helperCloseBtn").addEventListener("click", () => hide(true));
     pill.addEventListener("click", () => {
