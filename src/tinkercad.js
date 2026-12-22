@@ -10,7 +10,8 @@ const STL_MAX = 64;
 
 export function storeStl(filename, stlText) {
   const id = crypto.randomBytes(6).toString("hex");
-  stlStore.set(id, { id, filename, stl: stlText, createdAt: Date.now() });
+  const mime = /\.3mf$/i.test(filename) ? "model/3mf" : "model/stl; charset=utf-8";
+  stlStore.set(id, { id, filename, stl: stlText, mime, createdAt: Date.now() });
   if (stlStore.size > STL_MAX) stlStore.delete(stlStore.keys().next().value);
   return id;
 }

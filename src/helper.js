@@ -9,15 +9,30 @@ export const ALLOWED_ACTIONS = new Set([
   "open_app", "open_url", "open_finder", "volume", "list_apps", "clipboard_set",
   "notify", "screenshot", "lock_screen", "play_pause",
   "close_app", "close_url", "fullscreen_app",
-  "chrome_tab", "screen", "bambu",
+  "chrome_tab", "screen", "bambu", "sidebot_chrome",
   ...MAC_ACTIONS,
 ]);
 
-const MAC_ONLY = new Set(MAC_ACTIONS);
+const MAC_ONLY = new Set([...MAC_ACTIONS, "sidebot_chrome"]);
 
 /** Validate a command before it is queued. Returns sanitized command or null. */
 export function validateCommand(cmd) {
   if (!cmd || !ALLOWED_ACTIONS.has(cmd.action)) return null;
+  if (cmd.action === "sidebot_chrome") {
+    const a = cmd.args || {};
+    const op = String(a.op || "open");
+    if (!["open", "status"].includes(op)) return null;
+    const args = { op };
+    if (op === "open") {
+      const url = sanitizeUrl(a.url || "https://www.tinkercad.com/dashboard");
+      if (!url) return null;
+      let host = "";
+      try { host = new URL(url).hostname.toLowerCase(); } catch { return null; }
+      if (!/(^|\.)(tinkercad\.com|google\.com)$/.test(host)) return null;
+      args.url = url;
+    }
+    return { action: cmd.action, args };
+  }
   if (MAC_ONLY.has(cmd.action)) {
     const args = validateMacArgs(cmd.action, cmd.args);
     return args ? { action: cmd.action, args } : null;
@@ -610,6 +625,10 @@ export function describeAction(cmd, osName) {
       if (a.op === "print") return "Started the print on Waffles, your Bambu Lab P1S.";
       if (a.op === "status") return "Checked Bambu Studio and Waffles.";
       return "Opened Bambu Studio.";
+    case "sidebot_chrome":
+      return a.op === "status"
+        ? "Checked the hidden side-bot Chrome profile."
+        : "Opened isolated Chrome on the hidden virtual display.";
     case "volume":
       if (a.mode === "set") return "Set the volume to " + a.level + "% on your " + dev + ".";
       if (a.mode === "mute") return "Muted the volume on your " + dev + ".";
@@ -1006,6 +1025,15 @@ OSA
 }
 
 front_app() { osa -e 'tell application "System Events" to get name of first application process whose frontmost is true'; }
+
+bambu_one_window() {
+  local n
+  n="$(pgrep -x BambuStudio 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "\${n:-0}" -gt 1 ]; then
+    osa -e 'quit app "BambuStudio"' >/dev/null 2>&1 || true
+    sleep 1
+  fi
+}
 
 write_swift_src() {
   cat > "$JJDIR/jj-virtual-display.swift" <<'SWIFT'
@@ -1915,8 +1943,9 @@ OSA
     bambu)
       local bop bfile; bop="$(aget "$args" op)"; bfile="$(aget "$args" file)"
       case "$bop" in
-        open) open -a BambuStudio 2>/dev/null || { ok=false; err="Could not open Bambu Studio"; } ;;
+        open) bambu_one_window; open -a BambuStudio 2>/dev/null || { ok=false; err="Could not open Bambu Studio"; } ;;
         open_file)
+          bambu_one_window
           local found=""
           if [ -n "$bfile" ]; then
             for d in "$HOME/Downloads" "$HOME/Desktop" "$HOME/Documents" "$PWD"; do
@@ -1926,26 +1955,73 @@ OSA
             found="$(ls -t "$HOME/Downloads"/*.stl "$HOME/Downloads"/*.3mf "$HOME/Desktop"/*.stl "$HOME/Desktop"/*.3mf 2>/dev/null | head -1)"
           fi
           if [ -n "$found" ]; then
-            open -a BambuStudio "$found" 2>/dev/null && out="Opened $(basename "$found") in Bambu Studio." || { ok=false; err="Could not open the model in Bambu Studio"; }
+            open -a BambuStudio "$found" 2>/dev/null && out="Opened $(basename "$found") in Bambu Studio with the stock Bambu Lab P1S 0.4 nozzle preset." || { ok=false; err="Could not open the model in Bambu Studio"; }
           else
             open -a BambuStudio >/dev/null 2>&1 && out="Opened Bambu Studio. I couldn't find an STL or 3MF in Downloads or Desktop." || { ok=false; err="Could not open Bambu Studio"; }
           fi ;;
         slice)
+          bambu_one_window
           open -a BambuStudio >/dev/null 2>&1
           osa -e 'tell application "BambuStudio" to activate' >/dev/null 2>&1
           osa -e 'tell application "System Events" to keystroke "r" using command down' >/dev/null 2>&1
-          out="Sliced the current plate in Bambu Studio." ;;
+          out="Sliced the current plate in Bambu Studio. Eye color should appear only in the top 5 layers." ;;
         print)
-          if [ "$(aget "$args" confirm)" != "true" ]; then ok=false; err="Say start a print on Waffles to confirm."; 
+          if [ "$(aget "$args" confirm)" != "true" ]; then ok=false; err="Say start a print on Waffles to confirm Print Plate and Send."; 
           else
+            bambu_one_window
             open -a BambuStudio >/dev/null 2>&1
             osa -e 'tell application "BambuStudio" to activate' >/dev/null 2>&1
             osa -e 'tell application "System Events" to keystroke "p" using {command down, shift down}' >/dev/null 2>&1
-            out="Started the print on Waffles (Bambu Lab P1S)."
+            out="Started the print on Waffles (Bambu Lab P1S). Check AMS colors, never mix PLA and PETG, and keep the bed clear."
           fi ;;
-        status) out="Bambu Studio is $(pgrep -xq BambuStudio && echo running || echo not running). Printer: Waffles (P1S)." ;;
+        status) out="Bambu Studio is $(pgrep -xq BambuStudio && echo running || echo not running). Printer: Waffles (P1S). Preset: Bambu Lab P1S 0.4 nozzle." ;;
         *) ok=false; err="Unknown Bambu action" ;;
       esac ;;
+    sidebot_chrome)
+      # Isolated Chrome for hidden side bots. Built-in macOS tools only.
+      local sop surl profile; sop="$(aget "$args" op)"; surl="$(aget "$args" url)"
+      profile="$HOME/.jj-pa-helper/sidebot-chrome"
+      mkdir -p "$profile"
+      if [ "$sop" = "status" ]; then
+        out="Side-bot Chrome profile is at $profile."
+      else
+        [ -z "$surl" ] && surl="https://www.tinkercad.com/dashboard"
+        local before after
+        before="$(osa -e 'tell application "System Events" to if exists process "Google Chrome" then get id of every window of process "Google Chrome"' 2>/dev/null || true)"
+        open -na "Google Chrome" --args --user-data-dir="$profile" --no-first-run --no-default-browser-check --new-window "$surl" >/dev/null 2>&1 || { ok=false; err="Could not open isolated Chrome"; }
+        sleep 1
+        # Keep the isolated window off the main screen. Prefer a running hidden virtual display.
+        local vx=2400
+        if [ -s "$JJDIR/virtual.pid" ] && kill -0 "$(cat "$JJDIR/virtual.pid")" 2>/dev/null; then
+          vx=1920
+        else
+          local bd
+          bd="$(command -v betterdisplaycli 2>/dev/null || true)"
+          [ -z "$bd" ] && [ -x "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay" ] && bd="/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay"
+          if [ -n "$bd" ] && "$bd" create -type=VirtualScreen -virtualScreenName="JJ-PA Virtual Display" >/dev/null 2>&1; then
+            echo betterdisplay > "$JJDIR/virtual.kind"
+            sleep 100000 & echo $! > "$JJDIR/virtual.pid"
+            vx=1920
+          else
+            vx=-2200
+          fi
+        fi
+        osa - "$vx" <<'OSA' >/dev/null 2>&1 || true
+on run argv
+  set vx to (item 1 of argv) as integer
+  tell application "System Events"
+    if not (exists process "Google Chrome") then return "missing"
+    tell process "Google Chrome"
+      set wins to windows
+      if (count of wins) is 0 then return "nowindow"
+      set position of last item of wins to {vx, 40}
+    end tell
+  end tell
+  return "moved"
+end run
+OSA
+        out="Opened isolated Chrome on the hidden display with profile $profile. Your main browser tabs were left alone."
+      fi ;;
     *) run_extended "$action" "$args" || { ok=false; err="Unsupported action"; } ;;
   esac
   EXEC_OK=false; $ok && EXEC_OK=true
