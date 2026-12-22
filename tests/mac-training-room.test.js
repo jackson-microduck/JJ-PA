@@ -84,7 +84,7 @@ test("Mac Training Room: full 72-scenario end-to-end simulation passes 100%", as
   const res = await runTrainingRound();
   assert.equal(res.failed.length, 0, "Failed scenarios: " + res.failed.map((f) => f.name + ": " + f.error).join("; "));
   assert.equal(res.passed, res.total);
-  assert.ok(res.total >= 72);
+  assert.ok(res.total >= 76);
 });
 
 test("Wave 2: 105 messy spoken voice-to-text phrasings pass 100%", () => {

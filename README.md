@@ -1,4 +1,4 @@
-# JJ-PA v2.2 — personal assistant on Render
+# JJ-PA v2.6 — personal assistant on Render
 
 JJ is a personal AI assistant with a calm Jarvis manner. JJ never calls you "sir" (v2.2). This repository is the **web version**: Node.js + Express, vanilla HTML/CSS/JS, Google Drive memory (`JJ Memory/`), and free AI backends. It is meant to run as a **Render free Web Service** so you can open JJ from a phone or laptop.
 

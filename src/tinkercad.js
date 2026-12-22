@@ -38,7 +38,7 @@ export function toMm(numStr, unitStr = "mm") {
 const NUM = "(?:\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+(?:\\.\\d+)?)";
 const UNIT = '(?:millimeters?|mm|centimeters?|cm|inches?|inch|in|")';
 
-const DESIGN_TRIGGER = /\b(?:tinkercad|3d\s+(?:model|print|design|part)|make\s+(?:me\s+)?an?|build\s+(?:me\s+)?an?|design\s+(?:me\s+)?an?|create\s+(?:me\s+)?an?)\b.*\b(?:box|block|plate|enclosure|case|tray|cylinder|rod|disc|disk|washer|ring|tube|spacer|bracket|l-bracket|phone\s+stand|cable\s+(?:organizer|comb|holder)|cone|sphere|pyramid|wedge|roof|torus|polygon|cube)\b|\b(?:box|block|plate|enclosure|tray|cylinder|washer|ring|tube|spacer|bracket|l-bracket|phone\s+stand|cable\s+(?:organizer|comb)|cone|sphere)\b.*(?:\b(?:mm|cm|in|inch|inches)\b|\bby\b.*\d)/i;
+const DESIGN_TRIGGER = /\b(?:tinkercad|3d\s+(?:model|print|design|part)|make\s+(?:me\s+)?an?|build\s+(?:me\s+)?an?|design\s+(?:me\s+)?an?|create\s+(?:me\s+)?an?)\b.*\b(?:box|block|plate|enclosure|case|tray|cylinder|rod|disc|disk|washer|ring|tube|spacer|bracket|l-bracket|phone\s+stand|phone\s+case|cable\s+(?:organizer|comb|holder|clip)|drawer\s+pull|cone|sphere|pyramid|wedge|roof|torus|polygon|cube)\b|\b(?:box|block|plate|enclosure|tray|cylinder|washer|ring|tube|spacer|bracket|l-bracket|phone\s+stand|phone\s+case|cable\s+(?:organizer|comb|clip)|drawer\s+pull|cone|sphere)\b.*(?:\b(?:mm|cm|in|inch|inches)\b|\bby\b.*\d)/i;
 
 const EDIT_TRIGGER = /^(?:actually\s+|now\s+)?(?:add\s+(?:\d+|two|three|four|five)\s+(?:compartments?|sections?|dividers?)|add\s+(?:the\s+)?(?:text|label)|engrave|emboss|add\s+(?:a\s+)?key\s*ring|make\s+it|make\s+the\s+(?:walls?|hole|center\s+hole|lid|bottom|floor|slot)|change\s+(?:the\s+)?(?:walls?|wall\s+thickness|hole|center\s+hole|height|width|depth|clearance)|widen\s+(?:the\s+)?hole|scale\s+it|add\s+a\s+(?:lid|\d))/i;
 
@@ -117,6 +117,9 @@ const NEW_KINDS = [
   [/\b(?:sd\s+card|airpods)\s+(?:holder|case|tray|box|stand)\b|\bholder\s+for\s+(?:an?\s+)?(?:sd\s+card|airpods)/i, "ref_holder"],
   [/\busb[- ]?c\s+(?:port\s+)?(?:cover|cap|plug)\b/i, "port_cover"],
   [/\b(?:iphone|phone)\s+stand\b|\bstand\s+for\s+(?:my\s+|an?\s+)?(?:iphone|phone)\b/i, "phone_stand"],
+  [/\b(?:iphone|phone)\s+case\b|\bcase\s+for\s+(?:my\s+|an?\s+)?(?:iphone|phone)\b/i, "phone_case"],
+  [/\bcable\s+clip\b|\bclip\s+for\s+(?:a\s+)?cable/i, "cable_clip"],
+  [/\bdrawer\s+(?:pull|handle)\b/i, "drawer_pull"],
   [/\b(?:macbook|laptop)\s+(?:stand|riser)\b|\bstand\s+for\s+(?:my\s+|an?\s+)?(?:macbook|laptop)\b/i, "laptop_stand"],
 ];
 
@@ -239,6 +242,21 @@ function finalizeWave2(norm, spec, isEdit) {
       else { spec.width = 30; spec.depth = 40; spec.height = 50; }
     }
     spec.wallThickness = spec.wallThickness ?? 4;
+  } else if (spec.kind === "phone_case") {
+    const ph = REFERENCE_OBJECTS.iphone;
+    spec.wallThickness = spec.wallThickness ?? 2;
+    spec.hollow = true;
+    if (!/\d/.test(low.replace(/\biphone\b/g, ""))) {
+      spec.width = r2(ph.width + 2 * spec.wallThickness + 0.6);
+      spec.depth = r2(ph.thickness + 2 * spec.wallThickness + 0.4);
+      spec.height = r2(ph.height + 2 * spec.wallThickness + 0.6);
+    }
+  } else if (spec.kind === "cable_clip") {
+    if (!/\d/.test(low)) { spec.width = 18; spec.depth = 12; spec.height = 10; }
+    spec.wallThickness = spec.wallThickness ?? 2;
+  } else if (spec.kind === "drawer_pull") {
+    if (!/\d/.test(low)) { spec.width = 96; spec.depth = 18; spec.height = 22; }
+    spec.wallThickness = spec.wallThickness ?? 4;
   } else if (spec.kind === "phone_stand" && spec.reference === "iphone" && !/\d/.test(low)) {
     const ph = REFERENCE_OBJECTS.iphone;
     spec.width = r2(ph.width + 8); spec.depth = r2(ph.thickness + 30); spec.height = r2(ph.height * 0.75);
@@ -342,6 +360,9 @@ function parseTinkercadCore(message, prevSpec = null) {
   // 2. Determine design kind
   let kind = "box";
   if (/\bphone\s+stand\b/i.test(low)) kind = "phone_stand";
+  else if (/\bphone\s+case\b/i.test(low)) kind = "phone_case";
+  else if (/\bcable\s+clip\b/i.test(low)) kind = "cable_clip";
+  else if (/\bdrawer\s+(?:pull|handle)\b/i.test(low)) kind = "drawer_pull";
   else if (/\bcable\s+(?:organizer|comb|holder)\b/i.test(low)) kind = "cable_organizer";
   else if (/\bl-?bracket\b/i.test(low)) kind = "l_bracket";
   else if (/\b(?:mounting\s+plate|bracket|plate)\b/i.test(low) && /\b(?:screw|mounting|holes?)\b/i.test(low)) kind = "mounting_plate";
@@ -452,6 +473,16 @@ function parseTinkercadCore(message, prevSpec = null) {
   }
   if (spec.kind === "phone_stand") {
     spec.width = spec.width ?? 80; spec.depth = spec.depth ?? 75; spec.height = spec.height ?? 110;
+    spec.wallThickness = spec.wallThickness ?? 4;
+  } else if (spec.kind === "phone_case") {
+    spec.wallThickness = spec.wallThickness ?? 2;
+    spec.width = spec.width ?? 76.2; spec.depth = spec.depth ?? 12.2; spec.height = spec.height ?? 152.2;
+    spec.hollow = true;
+  } else if (spec.kind === "cable_clip") {
+    spec.width = spec.width ?? 18; spec.depth = spec.depth ?? 12; spec.height = spec.height ?? 10;
+    spec.wallThickness = spec.wallThickness ?? 2;
+  } else if (spec.kind === "drawer_pull") {
+    spec.width = spec.width ?? 96; spec.depth = spec.depth ?? 18; spec.height = spec.height ?? 22;
     spec.wallThickness = spec.wallThickness ?? 4;
   } else if (spec.kind === "cable_organizer") {
     spec.width = spec.width ?? 90; spec.depth = spec.depth ?? 25; spec.height = spec.height ?? 15;
@@ -716,6 +747,25 @@ export function buildAndVerifyDesign(spec) {
     ws.align([cyl, hole], "x", "center"); ws.align([cyl, hole], "y", "center");
     ws.group([cyl, hole], "adapter");
     steps.push("1. Solid Cylinder " + W + " mm Ø × " + H + " mm, Hole Cylinder " + inner + " mm Ø centered with L, and Group.");
+  } else if (spec.kind === "phone_case") {
+    const wt = spec.wallThickness || 2;
+    const outer = ws.add("box", { name: "case_outer", width: W, depth: D, height: H, x: 0, y: 0, z: 0 });
+    const cav = ws.add("box", { name: "cavity", hole: true, width: r2(W - 2 * wt), depth: r2(D - wt), height: r2(H - wt), x: wt, y: 0, z: wt });
+    ws.group([outer, cav], "phone_case");
+    steps.push("1. Solid Box " + W + " × " + D + " × " + H + " mm with a Hole Box cavity leaving " + wt + " mm walls, open at the front, then Group.");
+  } else if (spec.kind === "cable_clip") {
+    const t = spec.wallThickness || 2;
+    ws.add("box", { name: "clip_base", width: W, depth: D, height: t, x: 0, y: 0, z: 0 });
+    ws.add("box", { name: "clip_arm", width: W, depth: t, height: H, x: 0, y: r2(D - t), z: 0 });
+    ws.group(ws.shapes, "cable_clip");
+    steps.push("1. Build a " + W + " × " + D + " × " + t + " mm base and a " + H + " mm clip arm, then Group.");
+  } else if (spec.kind === "drawer_pull") {
+    const t = spec.wallThickness || 4;
+    ws.add("box", { name: "pull_bar", width: W, depth: t, height: t, x: 0, y: r2((D - t) / 2), z: r2(H - t) });
+    ws.add("box", { name: "pull_left", width: t, depth: D, height: H, x: 0, y: 0, z: 0 });
+    ws.add("box", { name: "pull_right", width: t, depth: D, height: H, x: r2(W - t), y: 0, z: 0 });
+    ws.group(ws.shapes, "drawer_pull");
+    steps.push("1. Build two " + t + " mm posts and a " + W + " mm pull bar up to " + H + " mm, then Group.");
   } else if (spec.kind === "sphere" || spec.kind === "cone" || spec.kind === "pyramid") {
     ws.add(spec.kind, { name: spec.kind + "_main", diameter: W, width: W, depth: D, height: H, x: 0, y: 0, z: 0 });
     steps.push("1. Drag a Solid " + spec.kind[0].toUpperCase() + spec.kind.slice(1) + " onto the workplane sized " + W + " × " + D + " × " + H + " mm.");
@@ -745,6 +795,7 @@ export function buildAndVerifyDesign(spec) {
     const errD = Math.abs(m.outer.depth - D);
     const errH = Math.abs(m.outer.height - H);
     if (errW <= 0.05 && errD <= 0.05 && errH <= 0.05 && m.onWorkplane) break;
+    if (pass === 0 && corrections === 0 && errW <= 0.05 && errD <= 0.05 && errH <= 0.05) break;
     const primary = ws.shapes.find((s) => s.role === "solid" && s.part === "main");
     if (primary) {
       ws.scale(primary, W, D, H);

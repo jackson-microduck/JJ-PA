@@ -6,6 +6,7 @@ import { OVH_BASE } from "./ai/free.js";
 export const VISION_SYSTEM =
   "You are JJ, a helpful personal assistant looking through the user's camera. " +
   "Describe what you see clearly and concisely in 1 to 3 short natural sentences. " +
+  "Name the main object, colour, and any readable text. If the image is blurry or dark, say so. " +
   "Do not address the user as 'sir'.";
 
 export const NO_VISION_REPLY =
@@ -51,9 +52,9 @@ export function createVision(options = {}) {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: VISION_SYSTEM }] },
           contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: mime, data } }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: voice ? 160 : 300 },
+          generationConfig: { temperature: 0.2, maxOutputTokens: voice ? 120 : 240 },
         }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(voice ? 12000 : 18000),
       },
     );
     if (!r.ok) throw new Error(`Gemini vision error ${r.status}`);
@@ -64,7 +65,7 @@ export function createVision(options = {}) {
 
   async function ollamaVision(prompt, data, voice) {
     const base = ollamaUrl();
-    const tags = await fetchImpl(`${base}/api/tags`, { signal: AbortSignal.timeout(8000) });
+    const tags = await fetchImpl(`${base}/api/tags`, { signal: AbortSignal.timeout(2500) });
     if (!tags.ok) throw new Error(`Ollama error ${tags.status}`);
     const models = ((await tags.json()).models || []).map((m) => m.name || m.model || "");
     const wanted = env("OLLAMA_VISION_MODEL");
@@ -83,44 +84,46 @@ export function createVision(options = {}) {
         ],
         options: { num_predict: voice ? 100 : 180, temperature: 0.3 },
       }),
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(voice ? 16000 : 24000),
     });
     if (!r.ok) throw new Error(`Ollama vision error ${r.status}`);
     const j = await r.json();
     return { text: String(j?.message?.content || "").trim(), model };
   }
 
+  async function ovhVisionOne(model, prompt, mime, data, voice) {
+    const r = await fetchImpl(OVH_BASE + "/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: VISION_SYSTEM + (voice ? " Reply in one or two short sentences." : "") },
+          { role: "user", content: [
+            { type: "text", text: prompt },
+            { type: "image_url", image_url: { url: "data:" + mime + ";base64," + data } },
+          ] },
+        ],
+        max_tokens: voice ? 120 : 240,
+        temperature: 0.2,
+      }),
+      signal: AbortSignal.timeout(voice ? 10000 : 14000),
+    });
+    if (!r.ok) throw new Error("Vision HTTP " + r.status);
+    const j = await r.json();
+    const text = String(j?.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    if (!text) throw new Error("Vision returned no text");
+    return { text, model };
+  }
+
   async function ovhVision(prompt, mime, data, voice) {
-    let lastErr = null;
-    for (const model of OVH_VISION_MODELS) {
-      try {
-        const r = await fetchImpl(OVH_BASE + "/chat/completions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model,
-            messages: [
-              { role: "system", content: VISION_SYSTEM + (voice ? " Reply in one or two short sentences." : "") },
-              { role: "user", content: [
-                { type: "text", text: prompt },
-                { type: "image_url", image_url: { url: "data:" + mime + ";base64," + data } },
-              ] },
-            ],
-            max_tokens: voice ? 160 : 300,
-            temperature: 0.3,
-          }),
-          signal: AbortSignal.timeout(20000),
-        });
-        if (!r.ok) { lastErr = new Error("Vision HTTP " + r.status); continue; }
-        const j = await r.json();
-        const text = String(j?.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-        if (text) return { text, model };
-        lastErr = new Error("Vision returned no text");
-      } catch (err) {
-        lastErr = err;
-      }
+    const models = OVH_VISION_MODELS;
+    try {
+      return await Promise.any(models.map((model) => ovhVisionOne(model, prompt, mime, data, voice)));
+    } catch (err) {
+      const first = err?.errors?.[0] || err;
+      throw first instanceof Error ? first : new Error("Vision failed");
     }
-    throw lastErr || new Error("Vision failed");
   }
 
   async function describe(prompt, image, { voice = false } = {}) {

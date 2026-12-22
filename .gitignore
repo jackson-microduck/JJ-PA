@@ -6,5 +6,7 @@ data/
 *.log
 .DS_Store
 coverage/
+__pycache__/
+*.pyc
 tmp/
 .jj-session-secret

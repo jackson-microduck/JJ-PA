@@ -9,6 +9,7 @@ export const ALLOWED_ACTIONS = new Set([
   "open_app", "open_url", "open_finder", "volume", "list_apps", "clipboard_set",
   "notify", "screenshot", "lock_screen", "play_pause",
   "close_app", "close_url", "fullscreen_app",
+  "chrome_tab", "screen", "bambu",
   ...MAC_ACTIONS,
 ]);
 
@@ -49,6 +50,57 @@ export function validateCommand(cmd) {
     let app = a.app == null || a.app === "" || /^(?:it|that|this|front|frontmost)$/i.test(String(a.app)) ? "" : sanitizeAppName(a.app);
     if (app == null) return null;
     return { action: cmd.action, args: { app, value } };
+  }
+  if (cmd.action === "chrome_tab") {
+    const op = String(a.op || "");
+    if (!["close", "next", "prev", "switch", "new"].includes(op)) return null;
+    const args = { op };
+    if (op === "switch") {
+      const q = String(a.query || "").trim().slice(0, 80);
+      if (!q || /[;`|$<>]/.test(q)) return null;
+      args.query = q;
+    }
+    if (op === "new" && a.url) {
+      const url = sanitizeUrl(a.url);
+      if (!url) return null;
+      args.url = url;
+    }
+    return { action: cmd.action, args };
+  }
+  if (cmd.action === "screen") {
+    const op = String(a.op || "");
+    if (!["switch", "scroll", "click", "look"].includes(op)) return null;
+    const args = { op };
+    if (op === "switch") {
+      const app = sanitizeAppName(a.app);
+      if (!app) return null;
+      args.app = app;
+    }
+    if (op === "scroll") {
+      const dir = String(a.direction || "down").toLowerCase();
+      if (!["up", "down", "left", "right"].includes(dir)) return null;
+      args.direction = dir;
+      args.amount = Math.max(1, Math.min(8, Number(a.amount) || 3));
+    }
+    if (op === "click") {
+      const target = String(a.target || "").trim().slice(0, 60);
+      if (!target || /[;`|$<>]/.test(target)) return null;
+      args.target = target;
+    }
+    return { action: cmd.action, args };
+  }
+  if (cmd.action === "bambu") {
+    const op = String(a.op || "");
+    if (!["open", "open_file", "slice", "print", "status"].includes(op)) return null;
+    const args = { op, printer: "Waffles" };
+    if (a.file) {
+      const file = String(a.file).trim();
+      if (!/^[\w .+\-]+\.(?:stl|3mf)$/i.test(file) || file.includes("..") || file.includes("/")) return null;
+      args.file = file;
+    }
+    if (op === "print" && a.confirm !== true && a.confirm !== "true") return null;
+    if (op === "print") args.confirm = true;
+    return { action: cmd.action, args };
   }
   return { action: cmd.action, args: a };
 }
@@ -243,6 +295,79 @@ function urlForTarget(target) {
 const CLOSE_VERB_RE = /^(close|quit|exit|shut\s*down|kill)\s+(?:down\s+)?(?:up\s+)?(.+)$/i;
 const NOT_APP_CLOSE = /^(?:it|that|this|the\s+tab|tab|tabs|window|the\s+window|my\s+(?:laptop|mac|macbook|computer)|(?:the\s+)?(?:laptop|mac|computer|screen)|down|everything|all|all\s+(?:apps|windows|tabs)|the\s+door|door|jj|yourself|session|chat|call|the\s+call|helper|terminal\s+window)$/i;
 
+function parseChromeTabCommand(m) {
+  const t = m.replace(/[.!?]+$/, "").trim();
+  const low = t.toLowerCase();
+  if (/^(?:close|shut)\s+(?:this|the|my|current)\s+(?:chrome\s+)?tab$/.test(low) || /^(?:close|shut)\s+(?:the\s+)?(?:chrome\s+)?tab$/.test(low)) {
+    return { action: "chrome_tab", args: { op: "close" } };
+  }
+  if (/^(?:next|switch to (?:the )?next)\s+(?:chrome\s+)?tab$/.test(low) || /^go to (?:the )?next tab$/.test(low)) {
+    return { action: "chrome_tab", args: { op: "next" } };
+  }
+  if (/^(?:previous|prev|last|switch to (?:the )?(?:previous|prev|last))\s+(?:chrome\s+)?tab$/.test(low) || /^go to (?:the )?(?:previous|prev) tab$/.test(low)) {
+    return { action: "chrome_tab", args: { op: "prev" } };
+  }
+  let x;
+  if ((x = /^(?:switch to|go to|open|show)\s+(?:the\s+)?(.+?)\s+tab$/i.exec(t))) {
+    const query = x[1].replace(/^(?:chrome|google)\s+/i, "").trim();
+    if (query && !/^(?:new|next|previous|prev|this|current)$/i.test(query)) return { action: "chrome_tab", args: { op: "switch", query } };
+  }
+  if (/^(?:open|make)\s+(?:a\s+)?new\s+(?:chrome\s+)?tab$/.test(low)) return { action: "chrome_tab", args: { op: "new" } };
+  return null;
+}
+
+function parseScreenCommand(m, ctx) {
+  const t = m.replace(/[.!?]+$/, "").trim();
+  const low = t.toLowerCase();
+  let x;
+  if ((x = /^(?:switch to|focus|jump to|bring)\s+(?:the\s+|my\s+)?(.+?)(?:\s+to\s+the\s+front)?$/i.exec(t))) {
+    const raw = x[1].replace(/\s+app$/i, "").trim();
+    const key = raw.toLowerCase();
+    const app = sanitizeAppName(raw);
+    if (app && (SPECIAL_APPS[key] || SPECIAL_APPS[app.toLowerCase()] || /^(?:chrome|safari|messages|finder|bambu studio)$/i.test(app))) {
+      return { action: "screen", args: { op: "switch", app } };
+    }
+  }
+  if ((x = /^scroll\s+(up|down|left|right)(?:\s+(\d+))?$/i.exec(low)) || (x = /^(?:please\s+)?scroll\s+(?:the\s+)?(?:page|screen|window)?\s*(up|down|left|right)$/i.exec(low))) {
+    return { action: "screen", args: { op: "scroll", direction: x[1].toLowerCase(), amount: x[2] ? Number(x[2]) : 3 } };
+  }
+  if (/^scroll$/.test(low)) return { action: "screen", args: { op: "scroll", direction: "down", amount: 3 } };
+  if ((x = /^(?:click|tap|press)\s+(?:on\s+)?(?:the\s+)?(.+)$/i.exec(t))) {
+    const target = x[1].trim();
+    if (/^send$/i.test(target)) return null;
+    if (target && target.length <= 60) return { action: "screen", args: { op: "click", target } };
+  }
+  if (/^(?:look at|check|what(?:'s| is) on)\s+(?:my\s+|the\s+)?screen$/.test(low)) {
+    return { action: "screen", args: { op: "look" } };
+  }
+  if (ctx?.lastApp && /^(?:switch to it|go back to it)$/.test(low)) {
+    return { action: "screen", args: { op: "switch", app: ctx.lastApp } };
+  }
+  return null;
+}
+
+function parseBambuCommand(m) {
+  const t = m.replace(/[.!?]+$/, "").trim();
+  const low = t.toLowerCase();
+  const mentionsBambu = /\b(?:bambu(?:\s*studio)?|bamboo(?:\s*studio|\s*slicer)?|waffles|p1s|slicer)\b/.test(low);
+  const mentionsFile = /\b(?:stl|3mf|model|print)\b/.test(low);
+  let x;
+  if ((x = /\b(?:open|load|import)\s+(?:the\s+)?(?:latest\s+|newest\s+)?(?:stl|3mf|model|file)?\s*(?:file\s+)?(?:in|into|with|on)\s+(?:bambu(?:\s*studio)?|bamboo(?:\s*studio)?)\b/i.exec(t))
+    || /^(?:open|load)\s+(?:the\s+)?(?:latest\s+)?(?:stl|3mf)(?:\s+file)?$/.test(low)) {
+    const file = ((x = /\b([\w.\-]+\.(?:stl|3mf))\b/i.exec(t)) && x[1]) || "";
+    return { action: "bambu", args: file ? { op: "open_file", file } : { op: "open_file" } };
+  }
+  if (mentionsBambu && /\b(?:slice|slicing)\b/.test(low)) return { action: "bambu", args: { op: "slice" } };
+  if ((mentionsBambu || /\bwaffles\b/.test(low)) && /\b(?:print|start(?:\s+a)?\s+print|send(?:\s+it)?\s+to\s+(?:the\s+)?printer)\b/.test(low)) {
+    return { action: "bambu", args: { op: "print", confirm: true, printer: "Waffles" } };
+  }
+  if (mentionsBambu && /\b(?:status|progress|what(?:'s| is) (?:the )?print)\b/.test(low)) return { action: "bambu", args: { op: "status" } };
+  if (mentionsFile && /\bprint\b/.test(low) && /\b(?:bambu|waffles|p1s)\b/.test(low)) {
+    return { action: "bambu", args: { op: "print", confirm: true, printer: "Waffles" } };
+  }
+  return null;
+}
+
 function parseCloseCommand(m) {
   const x = CLOSE_VERB_RE.exec(m.replace(/[.!?]+$/, "").trim());
   if (!x) return null;
@@ -313,6 +438,13 @@ function parseSingleCommand(message, ctx = null) {
   if (guarded) return { action: "guarded", args: { kind: guarded } };
   const macCmd = parseMacCommand(m, ctx);
   if (macCmd) return macCmd;
+
+  const chromeTab = parseChromeTabCommand(m);
+  if (chromeTab) return chromeTab;
+  const screenCmd = parseScreenCommand(m, ctx);
+  if (screenCmd) return screenCmd;
+  const bambuCmd = parseBambuCommand(m);
+  if (bambuCmd) return bambuCmd;
 
   const fs = parseFullscreenCommand(m, ctx);
   if (fs) return fs;
@@ -419,6 +551,8 @@ const LEADING_CONJ_RE = /^(?:(?:and|then|also|please|can you|could you)\s+)+/i;
 export function splitMixedComputerRequest(message, ctx = null) {
   const full = parseComputerCommands(message, ctx);
   if (full.length) return null;
+  // A draft that failed sanitizing must not be split so a leftover "click send" still fires.
+  if (/^(?:draft|compose|write)\s+(?:a\s+|an\s+)?(?:i?message|text|sms)\b/i.test(stripLead(message))) return null;
   const m = stripLead(message);
   if (!m || detectGuardedRequest(m)) return null;
   const parts = m.split(CLAUSE_SPLIT_RE).map((p) => p.trim()).filter(Boolean);
@@ -435,12 +569,12 @@ export function splitMixedComputerRequest(message, ctx = null) {
 }
 
 /** Steps that must run in order (display moves depend on earlier opens / virtual display creation). */
-const ORDERED_ACTIONS = new Set(["virtual_display", "move_window_to_display", "slide_window_to_main", "tile_window", "messages", "iphone_mirroring"]);
+const ORDERED_ACTIONS = new Set(["virtual_display", "move_window_to_display", "slide_window_to_main", "tile_window", "messages", "iphone_mirroring", "bambu", "chrome_tab"]);
 export function canRunInParallel(steps) {
   return steps.length > 1 && steps.every((c) => !ORDERED_ACTIONS.has(c.action));
 }
 
-export const SIMPLE_CONFIRM_ACTIONS = new Set(["open_app", "open_url", "close_app", "close_url", "fullscreen_app", "open_finder"]);
+export const SIMPLE_CONFIRM_ACTIONS = new Set(["open_app", "open_url", "close_app", "close_url", "fullscreen_app", "open_finder", "chrome_tab"]);
 
 
 /** Parse a user message into a single structured, allowlisted computer action, or null. */
@@ -459,6 +593,23 @@ export function describeAction(cmd, osName) {
     case "close_app": return "Closed " + a.app + " on your " + dev + ".";
     case "close_url": return "Closed the " + a.host + " tab on your " + dev + ".";
     case "fullscreen_app": return (a.value === false ? "Exited full screen" : "Made " + (a.app || "it") + " full screen") + " on your " + dev + ".";
+    case "chrome_tab":
+      if (a.op === "close") return "Closed the current Chrome tab on your " + dev + ".";
+      if (a.op === "next") return "Switched to the next Chrome tab on your " + dev + ".";
+      if (a.op === "prev") return "Switched to the previous Chrome tab on your " + dev + ".";
+      if (a.op === "switch") return "Switched to the " + a.query + " tab on your " + dev + ".";
+      return "Opened a new Chrome tab on your " + dev + ".";
+    case "screen":
+      if (a.op === "switch") return "Switched to " + a.app + " on your " + dev + ".";
+      if (a.op === "scroll") return "Scrolled " + a.direction + " on your " + dev + ".";
+      if (a.op === "click") return "Clicked " + a.target + " on your " + dev + ".";
+      return "Looked at your " + dev + " screen.";
+    case "bambu":
+      if (a.op === "open_file") return "Opened the model in Bambu Studio.";
+      if (a.op === "slice") return "Sliced the model in Bambu Studio.";
+      if (a.op === "print") return "Started the print on Waffles, your Bambu Lab P1S.";
+      if (a.op === "status") return "Checked Bambu Studio and Waffles.";
+      return "Opened Bambu Studio.";
     case "volume":
       if (a.mode === "set") return "Set the volume to " + a.level + "% on your " + dev + ".";
       if (a.mode === "mute") return "Muted the volume on your " + dev + ".";
@@ -1462,20 +1613,23 @@ end tell' >/dev/null
         draft)
           local mto mbody res; mto="$(aget "$args" to)"; mbody="$(aget "$args" body)"
           [ -n "$mto" ] && [ -n "$mbody" ] || { ok=false; err="Need both a recipient and message text."; return; }
+          open -a Messages >/dev/null 2>&1
           res="$(osa - "$mto" "$mbody" <<'OSA'
 -- JJ_MESSAGES_DRAFT
 on run argv
   set recip to item 1 of argv
   set msgBody to item 2 of argv
   tell application "Messages" to activate
-  delay 0.4
+  delay 0.12
   tell application "System Events"
     tell process "Messages"
+      set frontmost to true
       keystroke "n" using command down
-      delay 0.3
+      delay 0.12
       keystroke recip
+      delay 0.18
       key code 36
-      delay 0.2
+      delay 0.08
       key code 48
       keystroke msgBody
     end tell
@@ -1496,9 +1650,10 @@ on run argv
   set recip to item 1 of argv
   set msgBody to item 2 of argv
   tell application "Messages" to activate
-  delay 0.2
+  delay 0.08
   tell application "System Events"
     tell process "Messages"
+      set frontmost to true
       key code 36
     end tell
   end tell
@@ -1563,11 +1718,12 @@ OSA
         fi
       else ok=false; err="Invalid app name"; fi ;;
     close_url)
-      local host; host="$(aget "$args" host)"
+      local host closed; host="$(aget "$args" host)"
       if [[ "$host" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
-        osa - "$host" <<'OSA' >/dev/null
+        closed="$(osa - "$host" <<'OSA'
 on run argv
   set h to item 1 of argv
+  set n to 0
   repeat with b in {"Google Chrome", "Safari"}
     set b to b as text
     if application b is running then
@@ -1577,7 +1733,10 @@ on run argv
             set i to count of tabs of w
             repeat while i > 0
               try
-                if URL of tab i of w contains h then close tab i of w
+                if URL of tab i of w contains h then
+                  close tab i of w
+                  set n to n + 1
+                end if
               end try
               set i to i - 1
             end repeat
@@ -1585,9 +1744,13 @@ on run argv
         end repeat
       end tell
     end if
+    if n > 0 then exit repeat
   end repeat
+  return n
 end run
 OSA
+)"
+        out="Closed \${closed:-0} tab(s) for $host."
       else ok=false; err="Invalid site"; fi ;;
     fullscreen_app)
       local fapp fres; fapp="$(aget "$args" app)"
@@ -1621,7 +1784,7 @@ OSA
       local url mode; url="$(aget "$args" url)"; mode="$(aget "$args" mode)"
       if [[ "$url" =~ ^https?://[^[:space:]]+$ ]]; then
         if [ "$mode" = "tab" ]; then
-          osa - "$url" <<'OSA' >/dev/null || open "$url" 2>/dev/null || { ok=false; err="Could not open the link"; }
+          open -a "Google Chrome" "$url" 2>/dev/null || osa - "$url" <<'OSA' >/dev/null || open "$url" 2>/dev/null || { ok=false; err="Could not open the link"; }
 on run argv
   tell application "Google Chrome"
     if (count of windows) is 0 then
@@ -1677,6 +1840,112 @@ OSA
       if pgrep -xq Spotify; then osascript -e 'tell application "Spotify" to playpause' >/dev/null 2>&1
       elif pgrep -xq Music; then osascript -e 'tell application "Music" to playpause' >/dev/null 2>&1
       else osascript -e 'tell application "Music" to playpause' >/dev/null 2>&1; fi ;;
+    chrome_tab)
+      local cop cquery; cop="$(aget "$args" op)"; cquery="$(aget "$args" query)"
+      case "$cop" in
+        close) osa -e 'tell application "Google Chrome" to if (count of windows) > 0 then close active tab of front window' >/dev/null || { ok=false; err="Could not close the Chrome tab"; } ;;
+        next) osa -e 'tell application "Google Chrome" to activate' >/dev/null; osa -e 'tell application "System Events" to keystroke "]" using {command down, shift down}' >/dev/null || { ok=false; err="Could not switch Chrome tab"; } ;;
+        prev) osa -e 'tell application "Google Chrome" to activate' >/dev/null; osa -e 'tell application "System Events" to keystroke "[" using {command down, shift down}' >/dev/null || { ok=false; err="Could not switch Chrome tab"; } ;;
+        new) open -a "Google Chrome" "chrome://newtab" 2>/dev/null || osa -e 'tell application "Google Chrome" to tell front window to make new tab' >/dev/null || { ok=false; err="Could not open a new Chrome tab"; } ;;
+        switch)
+          local hit; hit="$(osa - "$cquery" <<'OSA'
+on run argv
+  set q to item 1 of argv
+  tell application "Google Chrome"
+    repeat with w in windows
+      set i to 1
+      repeat with t in tabs of w
+        if (title of t contains q) or (URL of t contains q) then
+          set active tab index of w to i
+          set index of w to 1
+          activate
+          return "ok"
+        end if
+        set i to i + 1
+      end repeat
+    end repeat
+  end tell
+  return "missing"
+end run
+OSA
+)"
+          [ "$hit" = "ok" ] || { ok=false; err="Could not find a Chrome tab matching $cquery"; } ;;
+        *) ok=false; err="Unknown Chrome tab action" ;;
+      esac ;;
+    screen)
+      local sop sapp sdir samt starget; sop="$(aget "$args" op)"; sapp="$(aget "$args" app)"; sdir="$(aget "$args" direction)"; samt="$(aget "$args" amount)"; starget="$(aget "$args" target)"
+      case "$sop" in
+        switch) open -a "$sapp" 2>/dev/null || { ok=false; err="Could not switch to $sapp"; } ;;
+        scroll)
+          osa -e 'tell application "System Events" to set frontmost of first process whose frontmost is true to true' >/dev/null
+          case "$sdir" in
+            up) osa -e 'tell application "System Events" to key code 116' >/dev/null ;;
+            down) osa -e 'tell application "System Events" to key code 121' >/dev/null ;;
+            left) osa -e 'tell application "System Events" to key code 123 using option down' >/dev/null ;;
+            right) osa -e 'tell application "System Events" to key code 124 using option down' >/dev/null ;;
+          esac
+          out="Scrolled $sdir." ;;
+        click)
+          local cres; cres="$(osa - "$starget" <<'OSA'
+on run argv
+  set want to item 1 of argv
+  tell application "System Events"
+    set p to first process whose frontmost is true
+    tell p
+      try
+        click (first button of window 1 whose name contains want or description contains want)
+        return "ok"
+      end try
+      try
+        click (first UI element of window 1 whose name contains want)
+        return "ok"
+      end try
+    end tell
+  end tell
+  return "missing"
+end run
+OSA
+)"
+          [ "$cres" = "ok" ] && out="Clicked $starget." || { ok=false; err="Could not find $starget on screen"; } ;;
+        look)
+          local f="$HOME/Desktop/JJ-PA Screen $(date +%Y-%m-%d\\ at\\ %H.%M.%S).png"
+          if screencapture -x "$f" 2>/dev/null && [ -s "$f" ]; then out="Captured the screen to $f"; else ok=false; err="Allow Screen Recording for Terminal in System Settings > Privacy & Security"; fi ;;
+        *) ok=false; err="Unknown screen action" ;;
+      esac ;;
+    bambu)
+      local bop bfile; bop="$(aget "$args" op)"; bfile="$(aget "$args" file)"
+      case "$bop" in
+        open) open -a BambuStudio 2>/dev/null || { ok=false; err="Could not open Bambu Studio"; } ;;
+        open_file)
+          local found=""
+          if [ -n "$bfile" ]; then
+            for d in "$HOME/Downloads" "$HOME/Desktop" "$HOME/Documents" "$PWD"; do
+              [ -f "$d/$bfile" ] && found="$d/$bfile" && break
+            done
+          else
+            found="$(ls -t "$HOME/Downloads"/*.stl "$HOME/Downloads"/*.3mf "$HOME/Desktop"/*.stl "$HOME/Desktop"/*.3mf 2>/dev/null | head -1)"
+          fi
+          if [ -n "$found" ]; then
+            open -a BambuStudio "$found" 2>/dev/null && out="Opened $(basename "$found") in Bambu Studio." || { ok=false; err="Could not open the model in Bambu Studio"; }
+          else
+            open -a BambuStudio >/dev/null 2>&1 && out="Opened Bambu Studio. I couldn't find an STL or 3MF in Downloads or Desktop." || { ok=false; err="Could not open Bambu Studio"; }
+          fi ;;
+        slice)
+          open -a BambuStudio >/dev/null 2>&1
+          osa -e 'tell application "BambuStudio" to activate' >/dev/null 2>&1
+          osa -e 'tell application "System Events" to keystroke "r" using command down' >/dev/null 2>&1
+          out="Sliced the current plate in Bambu Studio." ;;
+        print)
+          if [ "$(aget "$args" confirm)" != "true" ]; then ok=false; err="Say start a print on Waffles to confirm."; 
+          else
+            open -a BambuStudio >/dev/null 2>&1
+            osa -e 'tell application "BambuStudio" to activate' >/dev/null 2>&1
+            osa -e 'tell application "System Events" to keystroke "p" using {command down, shift down}' >/dev/null 2>&1
+            out="Started the print on Waffles (Bambu Lab P1S)."
+          fi ;;
+        status) out="Bambu Studio is $(pgrep -xq BambuStudio && echo running || echo not running). Printer: Waffles (P1S)." ;;
+        *) ok=false; err="Unknown Bambu action" ;;
+      esac ;;
     *) run_extended "$action" "$args" || { ok=false; err="Unsupported action"; } ;;
   esac
   EXEC_OK=false; $ok && EXEC_OK=true

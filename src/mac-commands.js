@@ -456,6 +456,8 @@ export function parseChainedCommands(message, parseSingleBase, ctx = null) {
   // 2. Messages draft / draft+click-send (must run before generic "and" splitting so body text isn't split).
   const msgCmds = parseMessagesCommands(m, ctx);
   if (msgCmds) return msgCmds;
+  // A draft/send-looking request that failed sanitizing (e.g. backticks) must not split into a bare "click send".
+  if (/^(?:draft|compose|write)\s+(?:a\s+|an\s+)?(?:i?message|text|sms)\b/i.test(m)) return [];
 
   // 2b. Speak-and-return ("jump to Office HomePod, say JJ here, and come back") before comma/"and" splitting.
   const ann = parseAnnounceCommand(m);

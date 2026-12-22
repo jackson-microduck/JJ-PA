@@ -31,7 +31,7 @@ export const FREE_BACKENDS = [
 ];
 
 const COOLDOWN_MS = 20_000;
-export const FIRST_TOKEN_TIMEOUT_MS = 9_000;
+export const FIRST_TOKEN_TIMEOUT_MS = 5_000;
 export const HEDGE_DELAY_MS = 900;
 const TOTAL_TIMEOUT_MS = 45_000;
 
@@ -183,6 +183,44 @@ async function* streamBackend(backend, messages, fetchImpl, opts = {}) {
   } finally {
     ctl.abort();
   }
+}
+
+/** Race two independent hosts: start the second after hedgeDelayMs if the first has no token yet. */
+async function raceFirstToken(first, second, messages, fetchImpl, opts = {}) {
+  const hedgeMs = opts.hedgeDelayMs ?? HEDGE_DELAY_MS;
+  const start = (b) => {
+    const it = streamBackend(b, messages, fetchImpl, opts);
+    return { b, it, p: it.next().then((r) => ({ b, it, r }), (e) => ({ b, it, e })) };
+  };
+  const a = start(first);
+  const hedge = new Promise((resolve) => setTimeout(() => resolve(null), hedgeMs));
+  const early = await Promise.race([a.p, hedge]);
+  if (early && !early.e && early.r && !early.r.done) {
+    return { winner: { b: early.b, it: early.it }, firstValue: early.r.value };
+  }
+  const b = start(second);
+  const winner = await Promise.any([
+    (early ? Promise.resolve(early) : a.p).then((x) => {
+      if (x.e) throw x.e;
+      if (!x.r || x.r.done) throw new Error(x.b.id + " returned no text");
+      return x;
+    }),
+    b.p.then((x) => {
+      if (x.e) throw x.e;
+      if (!x.r || x.r.done) throw new Error(x.b.id + " returned no text");
+      return x;
+    }),
+  ]).catch(async (err) => {
+    const fails = [];
+    const ax = early || await a.p;
+    const bx = await b.p;
+    if (ax.e || !ax.r || ax.r.done) fails.push({ b: a.b, e: ax.e || new Error(a.b.id + " returned no text") });
+    if (bx.e || !bx.r || bx.r.done) fails.push({ b: b.b, e: bx.e || new Error(b.b.id + " returned no text") });
+    const wrapped = new Error(String(err?.message || err || "hedge failed"));
+    wrapped.multi = fails;
+    throw wrapped;
+  });
+  return { winner: { b: winner.b, it: winner.it }, firstValue: winner.r.value };
 }
 
 export class FreeAIProvider {
