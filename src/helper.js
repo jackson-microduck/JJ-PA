@@ -44,8 +44,40 @@ const SPECIAL_APPS = {
   "control panel": "Control Panel", "command prompt": "Command Prompt",
 };
 
+const APP_TAIL_RES = [
+  // politeness / filler
+  /[,\s]+(?:please|for\s+me|right\s+now|right|now|thanks|thank\s+you|real\s+quick)$/i,
+  // "app" / "application" / "program" / "window"
+  /\s+(?:app|application|program|window)$/i,
+  // location / device: "on my laptop", "on the mac", "on my macbook", "on my main screen", "on my mac screen", ...
+  /\s+(?:on|onto|in)\s+(?:(?:my|the|this|your)\s+)?(?:(?:main|mac|macbook|laptop|computer|windows|built[- ]?in)\s+)?(?:laptops?|macbooks?|mac|imac|computers?|pc|desktop|screens?|displays?|monitors?)$/i,
+  // bare device tail: "on laptop", "on mac"
+  /\s+(?:on|onto|in)\s+(?:laptops?|macbooks?|mac|imac|computers?|pc|desktop|screens?)$/i,
+];
+
+/**
+ * Remove trailing location/device/politeness/filler phrases from an app name,
+ * repeatedly, e.g. "Messages app on my laptop for me please" -> "Messages".
+ * Display-specific tails ("on my second monitor", "on the virtual display", "on my other screen")
+ * are deliberately NOT stripped so display/window-moving behaviour is unchanged.
+ */
+export function stripAppNameTails(raw) {
+  let s = String(raw || "").trim();
+  for (let i = 0; i < 12; i++) {
+    const before = s;
+    s = s.replace(/[.!?,]+$/, "").trim();
+    for (const re of APP_TAIL_RES) {
+      const next = s.replace(re, "").trim();
+      // never strip away the whole name (e.g. an app literally called "Window")
+      if (next && next !== s) { s = next; break; }
+    }
+    if (s === before) break;
+  }
+  return s;
+}
+
 export function sanitizeAppName(raw) {
-  const name = String(raw || "").trim().replace(/^(?:the|my)\s+/i, "").replace(/\s+(?:app|application)$/i, "").replace(/[.!?]+$/, "").trim();
+  const name = stripAppNameTails(String(raw || "").trim().replace(/^(?:the|my)\s+/i, "")).replace(/^(?:the|my)\s+/i, "").replace(/[.!?]+$/, "").trim();
   if (!name || name.length > 60) return null;
   const key = name.toLowerCase();
   if (SPECIAL_APPS[key]) return SPECIAL_APPS[key];
