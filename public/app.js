@@ -60,6 +60,7 @@
     gestureArmed: false,
     hearing: false,
     recognitionMuted: false,
+    userMicMuted: (() => { try { return localStorage.getItem("jj.micMuted") === "1"; } catch (e) { return false; } })(),
     echoCooldownTimer: null,
     firstPhraseSent: false,
     outputAnalyser: null,
@@ -592,7 +593,8 @@
   }
   function updateVoiceUI() {
     const mic = $("micBtn");
-    mic.classList.toggle("on", state.micOn && !state.session);
+    mic.classList.toggle("on", state.micOn && !state.session && !state.userMicMuted);
+    mic.classList.toggle("user-muted", !!state.userMicMuted);
     mic.classList.toggle("live", state.session && !state.paused);
     mic.title = state.micOn ? "Mute microphone" : "Unmute microphone";
     mic.setAttribute("aria-label", state.micOn ? "Mute microphone" : "Unmute microphone");
@@ -600,6 +602,7 @@
     $("recDot").classList.toggle("paused", state.paused);
     $("pauseBtn").textContent = state.paused ? "Resume listening" : "Pause listening";
     if (state.micBlocked && !state.micOn) setBadge("", "Microphone blocked");
+    else if (state.userMicMuted) setBadge("", "Microphone muted");
     else if (!state.micOn) setBadge("", "Voice off");
     else if (state.session && state.paused) setBadge("paused", "Session paused");
     else if (state.session) setBadge("active", "Recording · session active");
@@ -615,6 +618,7 @@
   }
 
   async function toggleMic() {
+    if (state.userMicMuted) { toast("Microphone is muted. Click the red mic button at the top left to unmute."); return; }
     if (state.micOn) { await disableMic(); return; }
     await enableMic({ fromGesture: true });
   }
@@ -642,6 +646,7 @@
   }
 
   async function enableMic(opts = {}) {
+    if (state.userMicMuted) { updateVoiceUI(); return false; } // top-left mute: never open the mic while muted
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showMicBlocked("This browser cannot open the microphone. Please use Google Chrome.");
       return false;
@@ -687,6 +692,7 @@
   $("micBtn").onclick = toggleMic;
 
   function scheduleRecognitionRestart(rec) {
+    if (state.userMicMuted) return;
     if (!state.micOn || !state.recWanted || state.micBlocked || state.recognitionMuted) return;
     if (state.session && (state.speaking || state.ttsPumping || state.ttsQueue.length)) return;
     setTimeout(() => {
@@ -699,7 +705,7 @@
   }
 
   function startRecognition() {
-    if (!SR || state.recognitionMuted) return false;
+    if (!SR || state.recognitionMuted || state.userMicMuted) return false;
     if (state.session && (state.speaking || state.ttsPumping || state.ttsQueue.length)) return false;
     if (state.recognition) {
       state.recWanted = true;
@@ -717,7 +723,7 @@
     rec.maxAlternatives = 5;
     rec.lang = "en-US";
     rec.onresult = (ev) => {
-      if (state.recognitionMuted) return;
+      if (state.recognitionMuted || state.userMicMuted) return;
       // Echo fix: ignore anything heard while JJ is speaking/queued or during the post-speech cooldown.
       if (state.session && (state.speaking || state.ttsPumping || state.ttsQueue.length)) return;
       setHearing(true);
@@ -858,7 +864,7 @@
   }
 
   function onInterim(text) {
-    if (state.recognitionMuted) return;
+    if (state.recognitionMuted || state.userMicMuted) return;
     if (!state.session && (state.speaking || state.ttsPumping)) return;
     if (alnumCount(text) < 2) return;
     if (state.session) {
@@ -900,7 +906,7 @@
     state.pendingUtter = "";
     let clean = String(text || "").trim();
     if (!clean || alnumCount(clean) < 2) return;
-    if (state.recognitionMuted) return;
+    if (state.recognitionMuted || state.userMicMuted) return;
     if (!state.session && (state.speaking || state.ttsPumping)) return;
     if (state.session && isRecentEcho(clean)) { state.interim = ""; return; }
     if (opts.isFinal && state.earlySent && performance.now() - (state.earlySentAt || 0) < 4000) {
@@ -1174,6 +1180,7 @@
 
   function startRecorder() {
     state.recChunks = [];
+    if (state.userMicMuted) return;
     if (!state.recStream || !window.MediaRecorder) return;
     try {
       const mr = new MediaRecorder(state.recStream);
@@ -1737,6 +1744,47 @@
   newChat();
   bootWakeWord();
 
+  // ---- Top-left microphone mute toggle (next to the hamburger)
+  function setTrackMuted(muted) {
+    if (!state.recStream) return;
+    try { state.recStream.getAudioTracks().forEach((t) => { t.enabled = !muted; }); } catch (e) {}
+  }
+  function renderMicMuteBtn() {
+    const btn = $("micMuteBtn");
+    if (!btn) return;
+    const m = !!state.userMicMuted;
+    btn.classList.toggle("muted", m);
+    btn.setAttribute("aria-pressed", m ? "true" : "false");
+    btn.title = m ? "Unmute microphone" : "Mute microphone";
+    btn.setAttribute("aria-label", m ? "Unmute microphone" : "Mute microphone");
+  }
+  async function setUserMicMuted(muted) {
+    state.userMicMuted = !!muted;
+    try { localStorage.setItem("jj.micMuted", state.userMicMuted ? "1" : "0"); } catch (e) {}
+    if (state.userMicMuted) {
+      state.recWanted = false;
+      clearTimeout(state.silenceTimer);
+      state.pendingUtter = "";
+      if (state.recognition) { try { state.recognition.abort(); } catch (e) {} }
+      setTrackMuted(true);
+      if (state.session) { try { await endSession(false); } catch (e) {} }
+      try { stopMicAnalyser(); } catch (e) {}
+    } else {
+      setTrackMuted(false);
+      state.recWanted = true;
+      if (!state.micOn) await enableMic({ fromGesture: true, silent: true });
+      else if (!state.recognitionMuted) startRecognition();
+    }
+    renderMicMuteBtn();
+    updateVoiceUI();
+  }
+  if ($("micMuteBtn")) {
+    $("micMuteBtn").onclick = (e) => { e.preventDefault(); setUserMicMuted(!state.userMicMuted); };
+    renderMicMuteBtn();
+    if (state.userMicMuted) updateVoiceUI();
+  }
+  window.__JJMicMute = { set: setUserMicMuted, muted: () => !!state.userMicMuted };
+
   function bootWakeWord() {
     enableMic({ silent: true }).then((ok) => {
       if (!ok && !state.micOn && !state.micBlocked) armGestureFallback();
@@ -1920,21 +1968,34 @@
       if (remember) { dismissed = true; try { sessionStorage.setItem("jjHelperDismissed", "1"); } catch (e) {} }
     }
     async function refresh() {
+      let d = null;
       try {
-        const d = await (await api("/api/helper/session", { method: "POST" })).json();
-        token = d.token; connected = Boolean(d.connected); connOs = d.os;
+        d = await (await api("/api/helper/session", { method: "POST" })).json();
       } catch (e) {}
+      // Fallback: GET /api/helper/status also reports any active helper (e.g. the MacBook helper).
+      if (!d || !d.connected) {
+        try {
+          const st = await (await api("/api/helper/status")).json();
+          if (st && st.connected) d = st;
+        } catch (e) {}
+      }
+      if (d) { if (d.token) token = d.token; connected = Boolean(d.connected); connOs = d.os || connOs; }
+      if (connected) { clearInterval(pollTimer); pollTimer = null; }
       render();
       return connected;
     }
+    // While disconnected, keep checking every 2.5 s so the pill switches to "Mac Connected"
+    // and the "Download for Mac" popup hides the moment the helper connects.
     function startWaitPoll() {
-      clearInterval(pollTimer);
-      let n = 0;
+      if (pollTimer || connected) return;
       pollTimer = setInterval(async () => {
-        n++;
-        if (await refresh() || n > 150) clearInterval(pollTimer);
-      }, 2000);
+        if (connected) { clearInterval(pollTimer); pollTimer = null; return; }
+        if (document.hidden && popup.hidden) return; // pause while the tab is in the background and the popup is closed
+        await refresh();
+      }, 2500);
     }
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && !connected && isDesktopOS()) refresh(); });
+    window.addEventListener("focus", () => { if (!connected && isDesktopOS()) refresh(); });
     dl.addEventListener("click", () => {
       hint.hidden = false;
       hint.textContent = os === "win"
@@ -1951,7 +2012,7 @@
     });
     $("helperDisconnectBtn").addEventListener("click", async () => {
       try { await api("/api/helper/disconnect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) }); } catch (e) {}
-      connected = false; render(); popup.hidden = false;
+      connected = false; render(); popup.hidden = false; startWaitPoll();
     });
     window.addEventListener("resize", render);
 
@@ -1964,9 +2025,12 @@
       es.addEventListener("helper_status", (e) => {
         let d = {};
         try { d = JSON.parse(e.data); } catch (err) {}
-        if (token && d.helper_token && d.helper_token !== token) return;
+        // A "connected" event from any active helper (even paired under another token) counts.
+        if (!d.connected && token && d.helper_token && d.helper_token !== token) return;
+        if (d.connected && d.helper_token) token = d.helper_token;
         connected = Boolean(d.connected); connOs = d.os || connOs;
-        if (connected) clearInterval(pollTimer);
+        if (connected) { clearInterval(pollTimer); pollTimer = null; }
+        else startWaitPoll();
         render();
       });
     };
@@ -1974,8 +2038,11 @@
     attach();
 
     if (isDesktopOS()) {
-      refresh().then(() => { if (!connected && !dismissed) setTimeout(() => show(false), 900); });
-      setInterval(() => { if (connected) refresh(); }, 20000);
+      refresh().then(() => {
+        if (!connected && !dismissed) setTimeout(() => show(false), 900);
+        if (!connected) startWaitPoll();
+      });
+      setInterval(() => { if (connected) refresh(); else startWaitPoll(); }, 20000);
     }
   })();
 })();

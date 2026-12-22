@@ -525,3 +525,12 @@ body.mobile-mode .call-bar { margin-top: 4px; position: relative; z-index: 2; }
 }
 body.mobile-mode .helper-popup, body.mobile-mode .helper-pill,
 html[data-device="phone"] .helper-popup, html[data-device="phone"] .helper-pill { display: none !important; }
+
+/* Top-left microphone mute toggle (next to the hamburger) */
+.mic-mute-btn { flex: none; border: 1px solid transparent; transition: background .15s, color .15s, border-color .15s; }
+.mic-mute-btn .mm-off { display: none; }
+.mic-mute-btn.muted { background: #dc2626; border-color: #f87171; color: #fff; }
+.mic-mute-btn.muted:hover { background: #ef4444; color: #fff; }
+.mic-mute-btn.muted .mm-on { display: none; }
+.mic-mute-btn.muted .mm-off { display: block; }
+.mic-btn.user-muted { opacity: .55; }

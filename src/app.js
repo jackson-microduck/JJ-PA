@@ -327,14 +327,19 @@ export async function createApp(options = {}) {
   };
 
   app.post("/api/helper/session", (req, res) => {
+    // NOTE: bridge sessions have no "connected" field; always use isConnected().
     const active = helper.activeHelper(req.sessionID);
-    const s = active?.connected ? active : helper.sessionFor(ensureSid(req));
+    const s = helper.isConnected(active) ? active : helper.sessionFor(ensureSid(req));
     req.session.save(() => res.json(helper.view(s)));
   });
 
   app.get("/api/helper/status", (req, res) => {
     let s = req.query.token ? helper.get(req.query.token) : null;
-    if (!s) s = helper.activeHelper(req.sessionID);
+    // A known-but-disconnected token must not hide another active helper (e.g. the MacBook helper).
+    if (!helper.isConnected(s)) {
+      const active = helper.activeHelper(req.sessionID);
+      if (helper.isConnected(active) || !s) s = active;
+    }
     const v = helper.view(s);
     if (req.query.token && !s) return res.status(404).json({ ...v, error: "unknown_token" });
     res.json(v);
