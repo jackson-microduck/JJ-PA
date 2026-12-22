@@ -249,7 +249,7 @@ export async function builtinReply(messages, { notes = [], fetchImpl = fetch } =
   const web = fromWebContext(messages);
   if (web) return web;
   if (/\?\s*$/.test(message) || /^(?:who|what|when|where|why|how)\b/i.test(message)) {
-    return "My free AI service is busy for a moment, so I couldn't fully answer that yet. Please ask me again in a few seconds.";
+    return "I hit a brief connection hiccup on that one — say that again and I'll jump right on it.";
   }
-  return "Got it. My free AI service is busy for a moment, but your message is saved. Try me again in a few seconds if you'd like a fuller reply.";
+  return "Got it — I saved that. Give me a second and ask again if you want me to dig deeper into it.";
 }
