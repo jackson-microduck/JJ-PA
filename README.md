@@ -8,7 +8,7 @@ JJ has three systems that work in parallel:
 - **Finder** — searches past conversations in the background, even when the words differ (an earlier chat about a *Cockapoo* matches a new chat about a *Micro Bernedoodle*). Finder can offer to save a new chat into a related earlier one.
 - **Fixie** — writes titles, summaries and keywords, and manages voice recordings. If you stay completely off-topic for more than 3 minutes in an existing chat, Fixie splits that stretch into a new linked chat. If you switch back to the original topic, JJ returns to the earlier chat. Once a week JJ asks: *"Sir, would you like me to delete the original audio recordings from this week to free up storage?"* Nothing is deleted without your yes.
 
-The Mac command runner from the local Python app is **not** included. A public web server must not execute shell commands.
+Mac control uses the free JJ-PA Helper (or the downloadable **JJ-PA Mac App**) running on your MacBook. The public Render server never executes shell commands itself.
 
 ---
 
@@ -146,6 +146,7 @@ It is tuned for iPhone 14 (390x844):
 
 ## 4. Using JJ
 
+- **Mac App:** on a MacBook, click **Download Mac App**, unzip `JJ-PA-Mac.zip`, and open `JJ-PA.app`. It installs `/Applications/JJ-PA.app`, keeps a single Dock icon, opens JJ-PA in a window on the built-in screen, and starts the Mac control helper in `~/.jj-pa-helper/`. The older **Download for Mac** helper still works if you prefer Terminal.
 - **Chat:** type and press Return. Typed messages stay silent. JJ keeps replies simple, clear, and concise, and uses bullet points when you ask for more than one thing.
 - **Sidebar:** the **☰** button at the top-left shows JJ, Finder and Fixie with live status lights (**green = working**, **gray = idle**), New chat, recent conversations, and Audio storage.
 - **Save to an earlier chat:** after the first message in a new chat, Finder looks for related history. JJ asks whether to save the chat there. Answer with Yes/No, type yes or no, or say it during a voice session.

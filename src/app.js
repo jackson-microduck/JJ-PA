@@ -29,6 +29,7 @@ import { createWebSearch } from "./websearch.js";
 import { createTts, DEFAULT_NEURAL_VOICE, NEURAL_VOICES, VOICE_PRESETS, resolvePreset } from "./tts.js";
 import { createVision } from "./vision.js";
 import { HelperBridge, buildHelperScript } from "./helper.js";
+import { buildMacAppZip } from "./mac-app.js";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -356,6 +357,16 @@ export async function createApp(options = {}) {
     res.setHeader("Content-Disposition", `attachment; filename="${file.filename}"`);
     res.setHeader("Cache-Control", "no-store");
     res.send(file.body);
+  });
+
+  app.get("/api/helper/mac-app", (req, res) => {
+    let s = req.query.token ? helper.get(req.query.token) : null;
+    if (!s) s = helper.sessionFor(ensureSid(req));
+    const pack = buildMacAppZip(helperOrigin(req), s.token);
+    res.setHeader("Content-Type", pack.type);
+    res.setHeader("Content-Disposition", `attachment; filename="${pack.filename}"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.send(pack.body);
   });
 
   app.post("/api/helper/register", helperCors, (req, res) => {

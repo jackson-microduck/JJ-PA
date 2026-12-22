@@ -514,6 +514,8 @@ body.mobile-mode .call-bar { margin-top: 4px; position: relative; z-index: 2; }
 }
 .helper-btn.primary { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
 .helper-btn.primary:hover { background: #15803d; }
+.helper-btn.mac-app { border-color: rgba(56, 189, 248, 0.45); color: #e0f2fe; background: rgba(14, 116, 144, 0.28); }
+.helper-btn.mac-app:hover { background: rgba(14, 116, 144, 0.45); color: #fff; }
 .helper-btn.small { height: 28px; font-size: 12px; }
 .helper-popup-foot { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .helper-popup-foot a { color: var(--cyan); text-decoration: none; }
