@@ -327,13 +327,14 @@ export async function createApp(options = {}) {
   };
 
   app.post("/api/helper/session", (req, res) => {
-    const s = helper.sessionFor(ensureSid(req));
+    const active = helper.activeHelper(req.sessionID);
+    const s = active?.connected ? active : helper.sessionFor(ensureSid(req));
     req.session.save(() => res.json(helper.view(s)));
   });
 
   app.get("/api/helper/status", (req, res) => {
     let s = req.query.token ? helper.get(req.query.token) : null;
-    if (!s && req.sessionID) s = helper.forSession(req.sessionID);
+    if (!s) s = helper.activeHelper(req.sessionID);
     const v = helper.view(s);
     if (req.query.token && !s) return res.status(404).json({ ...v, error: "unknown_token" });
     res.json(v);
