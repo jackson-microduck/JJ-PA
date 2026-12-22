@@ -1,6 +1,6 @@
 {
   "name": "jj-pa",
-  "version": "2.2.0",
+  "version": "2.5.0",
   "description": "JJ-PA — personal AI assistant with Google Drive memory, for Render",
   "type": "module",
   "main": "server.js",

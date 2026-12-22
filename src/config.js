@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const APP_NAME = "JJ-PA";
-export const APP_VERSION = "2.2";
+export const APP_VERSION = "2.5";
 export const ROOT_DIR = path.resolve(__dirname, "..");
 export const PUBLIC_DIR = path.join(ROOT_DIR, "public");
 

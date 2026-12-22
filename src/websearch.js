@@ -1,6 +1,6 @@
 /** Free live web search: DuckDuckGo + Wikipedia + Google News RSS. No API keys. */
 
-const UA = "JJ-PA/2.2 (personal assistant)";
+const UA = "JJ-PA/2.5 (personal assistant)";
 const DEFAULT_TIMEOUT_MS = 3500;
 
 const SMALL_TALK = /^(?:hi|hello|hey|hiya|thanks|thank you|cheers|good day|good (?:morning|afternoon|evening)|how are you(?: doing)?|how's it going|what's up|who are you|what can you (?:do|help(?: me)? with)|how can you help(?: me)?|what do you do|yes|no|ok|okay|cool|nice|great|good)(?:\s+(?:jj|there|sir|please|today|tonight))*$/i;

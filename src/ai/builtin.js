@@ -1,7 +1,7 @@
 /** JJ built-in responder: helpful answers when every free cloud AI is rate-limited or down. No API keys. */
 
 const TZ = process.env.JJ_TIMEZONE || "America/Los_Angeles";
-const UA = "JJ-PA/2.2 (personal assistant)";
+const UA = "JJ-PA/2.5 (personal assistant)";
 
 const SMALL_VAL = {
   zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
